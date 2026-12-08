@@ -196,12 +196,41 @@ object DirectPrinter {
         val pw = minOf(wMm, hMm); val ph = maxOf(wMm, hMm)
         if (landscape) bytes = rotate90(jpeg)
 
-        val usePdf = !formats.contains("image/jpeg") && formats.contains("application/pdf")
-        if (!usePdf && formats.isNotEmpty() && !formats.contains("image/jpeg"))
+        // PDF أولاً: مقاس الصفحة الفعلي مكتوب داخله فتُطبع بحجمها الحقيقي
+        val usePdf = formats.isEmpty() || formats.contains("application/pdf")
+        if (!usePdf && !formats.contains("image/jpeg"))
             throw Exception("الطابعة لا تقبل صور JPEG ولا PDF مباشرة، استخدم الطباعة عبر النظام")
-        val doc = if (usePdf) toPdf(bytes, pw, ph) else bytes
+        val doc = if (usePdf) toPdf(bytes, pw, ph) else setJpegDpi(bytes, pw)
         val fmt = if (usePdf) "application/pdf" else "image/jpeg"
+        // الصورة بحجم الورقة تماماً: للـ PDF بلا تكبير، وللصورة "ملء" الورقة
+        val scaleMode = when {
+            usePdf -> if (scaling.isEmpty() || scaling.contains("none")) "none" else null
+            scaling.contains("fill") -> "fill"
+            scaling.isEmpty() || scaling.contains("auto") -> "auto"
+            else -> null
+        }
+        return sendDoc(uri, doc, fmt, pw, ph, source, copies, jobName, scaleMode)
+    }
 
+    /** طباعة ملف PDF كامل كما هو */
+    fun printPdf(
+        uri: String, pdf: ByteArray, wMm: Double, hMm: Double, source: String,
+        copies: Int, jobName: String, formats: List<String>, scaling: List<String>
+    ): JSONObject {
+        if (formats.isNotEmpty() && !formats.contains("application/pdf"))
+            throw Exception("الطابعة لا تقبل ملفات PDF مباشرة، استخدم الطباعة عبر النظام")
+        val scaleMode = when {
+            scaling.isEmpty() || scaling.contains("auto") -> "auto"
+            scaling.contains("fit") -> "fit"
+            else -> null
+        }
+        return sendDoc(uri, pdf, "application/pdf", minOf(wMm, hMm), maxOf(wMm, hMm), source, copies, jobName, scaleMode)
+    }
+
+    private fun sendDoc(
+        uri: String, doc: ByteArray, fmt: String, pw: Double, ph: Double, source: String,
+        copies: Int, jobName: String, scaleMode: String?
+    ): JSONObject {
         fun build(withMediaCol: Boolean): ByteArray {
             val w = opHeader(0x0002, uri)
             w.str(NAME, "job-name", jobName.ifBlank { "PhotoPrint" }.take(60))
@@ -209,7 +238,7 @@ object DirectPrinter {
             w.b(T_JOB)
             w.int(INT, "copies", copies.coerceIn(1, 99))
             w.str(KEYWORD, "print-color-mode", "color")
-            if (scaling.isEmpty() || scaling.contains("none")) w.str(KEYWORD, "print-scaling", "none")
+            if (scaleMode != null) w.str(KEYWORD, "print-scaling", scaleMode)
             if (withMediaCol) {
                 w.attr(BEG, "media-col", ByteArray(0))
                 w.str(MEMBER, "", "media-size"); w.attr(BEG, "", ByteArray(0))
@@ -262,6 +291,27 @@ object DirectPrinter {
             near(w, 203.2) && near(h, 254.0) -> "na_govt-letter_8x10in"
             else -> "custom_${(w * 10).roundToInt() / 10.0}x${(h * 10).roundToInt() / 10.0}mm"
         }
+    }
+
+    /** يكتب الدقة (نقطة/إنش) داخل ترويسة JFIF حتى تعرف الطابعة المقاس الحقيقي */
+    private fun setJpegDpi(jpeg: ByteArray, widthMm: Double): ByteArray {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+        if (opts.outWidth <= 0) return jpeg
+        val dpi = (opts.outWidth / (widthMm / 25.4)).roundToInt().coerceIn(30, 1200)
+        val b = jpeg.copyOf()
+        val isJfif = b.size > 18 && b[2] == 0xFF.toByte() && b[3] == 0xE0.toByte() &&
+            b[6] == 'J'.code.toByte() && b[7] == 'F'.code.toByte() && b[8] == 'I'.code.toByte() && b[9] == 'F'.code.toByte()
+        if (isJfif) {
+            b[13] = 1
+            b[14] = (dpi shr 8).toByte(); b[15] = dpi.toByte()
+            b[16] = (dpi shr 8).toByte(); b[17] = dpi.toByte()
+            return b
+        }
+        // لا توجد ترويسة JFIF: نضيف واحدة بعد بداية الملف
+        val app0 = byteArrayOf(0xFF.toByte(), 0xE0.toByte(), 0, 16, 'J'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 0,
+            1, 1, 1, (dpi shr 8).toByte(), dpi.toByte(), (dpi shr 8).toByte(), dpi.toByte(), 0, 0)
+        return b.copyOfRange(0, 2) + app0 + b.copyOfRange(2, b.size)
     }
 
     private fun rotate90(jpeg: ByteArray): ByteArray {

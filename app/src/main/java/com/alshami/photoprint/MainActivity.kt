@@ -8,6 +8,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import org.json.JSONArray
+import org.json.JSONObject
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -44,6 +49,15 @@ class MainActivity : ComponentActivity() {
             fileCallback = null
         }
 
+    private val pdfPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) Thread { openPdf(uri) }.start()
+        }
+
+    private val sharedDir by lazy { File(cacheDir, "shared").apply { mkdirs() } }
+    private val pendingJs = mutableListOf<String>()
+    @Volatile private var jsReady = false
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,6 +70,7 @@ class MainActivity : ComponentActivity() {
 
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/shared/", WebViewAssetLoader.InternalStoragePathHandler(this, sharedDir))
             .build()
 
         web.settings.apply {
@@ -107,10 +122,169 @@ class MainActivity : ComponentActivity() {
         }
 
         if (savedInstanceState == null) {
+            cleanOldShared()
             web.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+            handleIntent(intent)
         } else {
             web.restoreState(savedInstanceState)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    // ---------------- استقبال الملفات المشاركة من التطبيقات الأخرى ----------------
+    @Suppress("DEPRECATION")
+    private fun handleIntent(i: Intent?) {
+        if (i == null) return
+        val uris = ArrayList<Uri>()
+        var text: String? = null
+        when (i.action) {
+            Intent.ACTION_SEND -> {
+                (i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
+                if (uris.isEmpty()) text = i.getStringExtra(Intent.EXTRA_TEXT)
+            }
+            Intent.ACTION_SEND_MULTIPLE ->
+                i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+            Intent.ACTION_VIEW -> i.data?.let { uris.add(it) }
+            else -> return
+        }
+        if (uris.isEmpty() && text.isNullOrBlank()) return
+        val type = i.type
+        Thread { processShared(uris, text, type) }.start()
+    }
+
+    private fun mimeOf(uri: Uri, fallback: String?): String {
+        val t = try { contentResolver.getType(uri) } catch (e: Exception) { null }
+        if (!t.isNullOrBlank() && t != "application/octet-stream") return t
+        val n = (fileName(uri) ?: uri.lastPathSegment ?: "").lowercase()
+        return when {
+            n.endsWith(".pdf") -> "application/pdf"
+            n.endsWith(".jpg") || n.endsWith(".jpeg") -> "image/jpeg"
+            n.endsWith(".png") -> "image/png"
+            n.endsWith(".webp") -> "image/webp"
+            n.endsWith(".heic") || n.endsWith(".heif") -> "image/heic"
+            n.endsWith(".txt") -> "text/plain"
+            else -> fallback ?: ""
+        }
+    }
+
+    private fun fileName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    } catch (e: Exception) { null }
+
+    private fun copyToShared(uri: Uri, name: String): File {
+        val f = File(sharedDir, name)
+        contentResolver.openInputStream(uri)!!.use { inp -> FileOutputStream(f).use { inp.copyTo(it) } }
+        return f
+    }
+
+    private fun processShared(uris: List<Uri>, text: String?, type: String?) {
+        val images = JSONArray()
+        var unsupported = 0
+        var txt = text
+        val stamp = System.currentTimeMillis()
+        uris.forEachIndexed { k, u ->
+            try {
+                val mime = mimeOf(u, type)
+                when {
+                    mime == "application/pdf" -> openPdf(u)
+                    mime.startsWith("image/") -> {
+                        // نحول أي صيغة صورة (مثل HEIC) إلى JPEG حتى تفتح في المحرر
+                        val raw = copyToShared(u, "img_${stamp}_$k.bin")
+                        val bmp = BitmapFactory.decodeFile(raw.absolutePath)
+                        if (bmp == null) { unsupported++; raw.delete() } else {
+                            val out = File(sharedDir, "img_${stamp}_$k.jpg")
+                            FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 94, it) }
+                            bmp.recycle(); raw.delete()
+                            images.put("https://appassets.androidplatform.net/shared/${out.name}")
+                        }
+                    }
+                    mime.startsWith("text/") -> {
+                        val t = contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        if (!t.isNullOrBlank()) txt = (txt ?: "") + t.take(2000)
+                    }
+                    else -> unsupported++
+                }
+            } catch (e: Exception) { unsupported++ }
+        }
+        if (images.length() > 0 || !txt.isNullOrBlank() || unsupported > 0) {
+            val o = JSONObject().put("images", images).put("text", txt ?: "").put("unsupported", unsupported)
+            deliver("window.onShared && window.onShared(" + JSONObject.quote(o.toString()) + ")")
+        }
+    }
+
+    /** يرسل كوداً للصفحة، وينتظر إن لم تكن الصفحة جاهزة بعد */
+    private fun deliver(js: String) {
+        synchronized(pendingJs) {
+            if (!jsReady) { pendingJs.add(js); return }
+        }
+        runOnUiThread { web.evaluateJavascript(js, null) }
+    }
+
+    private fun cleanOldShared() {
+        val limit = System.currentTimeMillis() - 2L * 24 * 3600 * 1000
+        sharedDir.listFiles()?.forEach { if (it.lastModified() < limit) it.delete() }
+    }
+
+    // ---------------- ملفات PDF ----------------
+    private fun pdfFile(id: String) = File(sharedDir, "$id.pdf")
+
+    private fun openPdf(uri: Uri) {
+        deliver("window.onPdfStart && window.onPdfStart()")
+        val id = "pdf" + System.currentTimeMillis()
+        val res = JSONObject()
+        try {
+            val name = fileName(uri) ?: "ملف.pdf"
+            val f = copyToShared(uri, "$id.pdf")
+            ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { r ->
+                    val p = r.openPage(0)
+                    res.put("ok", true).put("id", id).put("name", name).put("count", r.pageCount)
+                        .put("w", p.width * 25.4 / 72).put("h", p.height * 25.4 / 72)
+                    p.close()
+                }
+            }
+        } catch (e: SecurityException) {
+            res.put("ok", false).put("msg", "الملف محمي بكلمة سر ولا يمكن فتحه")
+        } catch (e: Exception) {
+            res.put("ok", false).put("msg", "تعذر فتح ملف PDF")
+        }
+        deliver("window.onPdf && window.onPdf(" + JSONObject.quote(res.toString()) + ")")
+    }
+
+    private fun renderPages(id: String, indexes: JSONArray): JSONObject {
+        val pages = JSONArray()
+        ParcelFileDescriptor.open(pdfFile(id), ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { r ->
+                for (k in 0 until indexes.length()) {
+                    val idx = indexes.getInt(k)
+                    if (idx < 0 || idx >= r.pageCount) continue
+                    val p = r.openPage(idx)
+                    val wPt = p.width.toFloat(); val hPt = p.height.toFloat()
+                    var scale = 220f / 72f                       // دقة 220 نقطة/إنش
+                    val maxSide = 3200f
+                    if (maxOf(wPt, hPt) * scale > maxSide) scale = maxSide / maxOf(wPt, hPt)
+                    val bmp = Bitmap.createBitmap(
+                        (wPt * scale).toInt().coerceAtLeast(1), (hPt * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888
+                    )
+                    bmp.eraseColor(Color.WHITE)
+                    p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                    p.close()
+                    val out = File(sharedDir, "${id}_$idx.jpg")
+                    FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    bmp.recycle()
+                    pages.put(JSONObject().put("index", idx)
+                        .put("url", "https://appassets.androidplatform.net/shared/${out.name}?t=" + out.lastModified())
+                        .put("w", wPt * 25.4 / 72).put("h", hPt * 25.4 / 72))
+                }
+            }
+        }
+        return JSONObject().put("ok", true).put("pages", pages)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -217,6 +391,57 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun saveImage(dataUrl: String, name: String): Boolean =
             try { saveToGallery(decodeDataUrl(dataUrl), name) } catch (e: Exception) { false }
+
+        @JavascriptInterface
+        fun appReady() {
+            val list: List<String>
+            synchronized(pendingJs) { jsReady = true; list = pendingJs.toList(); pendingJs.clear() }
+            runOnUiThread { list.forEach { web.evaluateJavascript(it, null) } }
+        }
+
+        @JavascriptInterface
+        fun pickPdf() {
+            runOnUiThread {
+                try { pdfPicker.launch(arrayOf("application/pdf")) } catch (e: Exception) {
+                    Toast.makeText(this@MainActivity, "لا يوجد تطبيق لاختيار الملفات", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun renderPdfPages(id: String, indexesJson: String) {
+            Thread {
+                val res = try { renderPages(id, JSONArray(indexesJson)) } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("msg", "تعذر تحويل صفحات الملف")
+                }
+                sendJs(res.put("type", "pages"))
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun printPdf(id: String, name: String) {
+            val f = pdfFile(id)
+            runOnUiThread {
+                if (!f.exists()) { Toast.makeText(this@MainActivity, "الملف لم يعد موجوداً، افتحه من جديد", Toast.LENGTH_SHORT).show(); return@runOnUiThread }
+                val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
+                pm.print(name.ifBlank { "PDF" }, PdfFileAdapter(f, name), null)
+            }
+        }
+
+        @JavascriptInterface
+        fun directPrintPdf(uri: String, id: String, wMm: Double, hMm: Double, source: String,
+                           copies: Int, name: String, formatsJson: String, scalingJson: String) {
+            Thread {
+                val res = try {
+                    val f = JSONArray(formatsJson); val sc = JSONArray(scalingJson)
+                    DirectPrinter.printPdf(uri, pdfFile(id).readBytes(), wMm, hMm, source, copies, name,
+                        List(f.length()) { f.getString(it) }, List(sc.length()) { sc.getString(it) })
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("msg", "فشل الإرسال: " + (e.message ?: ""))
+                }
+                sendJs(res.put("type", "printed"))
+            }.start()
+        }
 
         @JavascriptInterface
         fun discoverPrinters() {

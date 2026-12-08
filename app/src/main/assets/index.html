@@ -103,7 +103,7 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 <body>
 
 <section id="home" class="screen active">
-  <header class="bar"><h1>مطبعة الصور</h1><button class="icon" id="aboutBtn" title="حول">&#9432;</button></header>
+  <header class="bar"><h1>مطبعة الصور</h1><button id="pdfBtn" class="tag" style="color:var(--txt);font-weight:700">فتح PDF</button><button class="icon" id="aboutBtn" title="حول">&#9432;</button></header>
   <div class="pad"><input id="search" placeholder="بحث في الأرشيف..."></div>
   <div id="folders" class="chips"></div>
   <div id="projects" class="grid"></div>
@@ -255,6 +255,7 @@ $('#paperGo').onclick=()=>{
   else paper={n:s.n,w:s.w,h:s.h};
   const landscape=paperOrient==='l';
   if(paperMode==='change'){P.paper=paper;P.landscape=landscape;show('editor');updateHeader();changed(true);return}
+  if(pendingShare){const o=pendingShare;pendingShare=null;newProject(paper,landscape).then(()=>addSharedToCurrent(o));return}
   $('#fileIn').click();   // داخل حدث اللمس حتى يسمح النظام بفتح المعرض
   newProject(paper,landscape);
 };
@@ -288,9 +289,10 @@ async function leaveEditor(){crop=null;await saveNow(true,true);P=null;show('hom
 $('#edBack').onclick=leaveEditor;
 $('#edTitle').onclick=async()=>{const n=await ask('اسم العمل',P.name);if(n){P.name=n;updateHeader();changed()}};
 $('#edPaper').onclick=()=>openPaper('change');
-$('#edMenu').onclick=async()=>{const k=await menu('خيارات',[{t:'إضافة صورة',k:'img'},{t:'إضافة نص',k:'txt'},{t:'تغيير حجم الورقة',k:'paper'},{t:'حفظ كصورة في المعرض',k:'save'},{t:'نقل إلى مجلد',k:'move'},{t:'إعادة تسمية',k:'ren'}]);
+$('#edMenu').onclick=async()=>{const k=await menu('خيارات',[{t:'إضافة صورة',k:'img'},{t:'إضافة نص',k:'txt'},{t:'إضافة من ملف PDF',k:'pdf'},{t:'تغيير حجم الورقة',k:'paper'},{t:'حفظ كصورة في المعرض',k:'save'},{t:'نقل إلى مجلد',k:'move'},{t:'إعادة تسمية',k:'ren'}]);
   if(k==='img')$('#fileIn').click();
   if(k==='txt')addText();
+  if(k==='pdf')openPdfPicker();
   if(k==='paper')openPaper('change');
   if(k==='save')exportImage();
   if(k==='move'){const t=await pickFolder();if(t!==undefined){P.folderId=t;changed();toast('تم النقل')}}
@@ -329,7 +331,7 @@ $('#fileIn').onchange=async e=>{
 };
 function readFile(f){return new Promise((r,j)=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.onerror=j;fr.readAsDataURL(f)})}
 function loadImg(src){return new Promise((r,j)=>{const im=new Image();im.onload=()=>r(im);im.onerror=j;im.src=src})}
-async function addImageFile(f,idx){
+async function addImageFile(f,idx,opt){
   let url=await readFile(f);let im=await loadImg(url);const MAX=3200;
   const big=Math.max(im.naturalWidth,im.naturalHeight)>MAX;
   if(big||!/png|jpe?g|webp/i.test(f.type)||f.type.includes('webp')){
@@ -338,10 +340,11 @@ async function addImageFile(f,idx){
     url=c.toDataURL('image/jpeg',0.92);im=await loadImg(url)}
   const key=uid();assets[key]=url;assetsDirty=true;imgCache.set(key,im);
   const {w,h}=pageWH();const r=im.naturalWidth/im.naturalHeight;let ew=w-10,eh=ew/r;if(eh>h-10){eh=h-10;ew=eh*r}
+  if(opt&&opt.w){ew=opt.w;eh=opt.h;if(ew>w+0.5||eh>h+0.5){const k=Math.min(w/ew,h/eh);ew*=k;eh*=k}}   // صفحة PDF بمقاسها الحقيقي
   const el={id:uid(),type:'img',asset:key,x:w/2+idx*5,y:h/2+idx*5,w:ew,h:eh,rot:0,flip:false,adj:{}};
   P.elements.push(el);sel=el.id;
 }
-function addText(){const {w,h}=pageWH();const el={id:uid(),type:'text',text:'اكتب النص هنا',x:w/2,y:h/2,size:Math.max(6,Math.round(w/18)),color:'#000000',bold:true,bg:false,bgColor:'#ffffff',stroke:false,align:'center',font:'sans-serif',rot:0};
+function addText(txt){const {w,h}=pageWH();const el={id:uid(),type:'text',text:typeof txt==='string'&&txt?txt:'اكتب النص هنا',x:w/2,y:h/2,size:Math.max(6,Math.round(w/18)),color:'#000000',bold:true,bg:false,bgColor:'#ffffff',stroke:false,align:'center',font:'sans-serif',rot:0};
   P.elements.push(el);sel=el.id;renderPanel();changed(true);setTimeout(()=>{const t=$('#tText');if(t){t.focus();t.select()}},60)}
 const getSel=()=>P&&P.elements.find(e=>e.id===sel);
 
@@ -567,9 +570,9 @@ cv.addEventListener('pointerup',endPtr);cv.addEventListener('pointercancel',endP
 function btn(id,label,cls=''){return `<button id="${id}" class="${cls}">${label}</button>`}
 function renderPanel(){
   const pn=$('#panel');const el=getSel();
-  if(!el){pn.innerHTML=`<div class="tools">${btn('bAddImg','+ صورة','primary')}${btn('bAddTxt','+ نص')}${btn('bPaper','حجم الورقة')}${btn('bOrient',P&&P.landscape?'جعلها عمودية':'جعلها أفقية')}</div>
+  if(!el){pn.innerHTML=`<div class="tools">${btn('bAddImg','+ صورة','primary')}${btn('bAddTxt','+ نص')}${btn('bAddPdf','+ من PDF')}${btn('bPaper','حجم الورقة')}${btn('bOrient',P&&P.landscape?'جعلها عمودية':'جعلها أفقية')}</div>
     <div class="hint">${P&&P.elements.length?'اضغط على صورة أو نص لتحديده • اسحب للتحريك • بإصبعين للتكبير والتدوير':'ابدأ بإضافة صورة إلى الورقة'}</div>`;
-    $('#bAddImg').onclick=()=>$('#fileIn').click();$('#bAddTxt').onclick=addText;$('#bPaper').onclick=()=>openPaper('change');
+    $('#bAddImg').onclick=()=>$('#fileIn').click();$('#bAddTxt').onclick=()=>addText();$('#bAddPdf').onclick=openPdfPicker;$('#bPaper').onclick=()=>openPaper('change');
     $('#bOrient').onclick=()=>{P.landscape=!P.landscape;updateHeader();fitView();renderPanel();changed(true)};return}
   if(el.type==='img'){
     if(panelMode==='crop'&&crop)return renderCrop();
@@ -790,7 +793,74 @@ window.onAndroidBack=()=>{
   return false};
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&P)saveNow(false)});
 new ResizeObserver(()=>{if(P&&document.querySelector('#editor.active'))resizeCanvas()}).observe($('#stage'));
-openDB().then(loadHome).catch(e=>toast('خطأ في التخزين: '+e));
+/* ===== ملفات PDF والمشاركة من التطبيقات الأخرى ===== */
+let pendingShare=null,PDF=null;
+async function urlToFile(url,name){const r=await fetch(url);const b=await r.blob();return new File([b],name||'img.jpg',{type:b.type||'image/jpeg'})}
+function inEditor(){return !!(P&&document.querySelector('#editor.active'))}
+window.onShared=async s=>{let o;try{o=JSON.parse(s)}catch(e){return}
+  if(o.unsupported)toast(o.unsupported+' ملف غير مدعوم. المدعوم: الصور وPDF والنصوص');
+  if(!o.images.length&&!o.text)return;
+  if(inEditor())await addSharedToCurrent(o);
+  else{pendingShare=o;paperSel=0;paperOrient='p';openPaper('new');toast('اختر حجم الورقة للملفات المشتركة')}};
+async function addSharedToCurrent(o){busy(true,'جاري الإضافة...');let i=0;
+  for(const u of o.images){try{await addImageFile(await urlToFile(u),i++)}catch(e){}}
+  if(o.text)addText(o.text);busy(false);renderPanel();changed(true)}
+function openPdfPicker(){if(!HAS_ANDROID){toast('فتح ملفات PDF يعمل داخل التطبيق على الهاتف');return}Android.pickPdf()}
+window.onPdfStart=()=>busy(true,'جاري فتح ملف PDF...');
+window.onPdf=s=>{busy(false);let o;try{o=JSON.parse(s)}catch(e){return}if(!o.ok){toast(o.msg);return}PDF=o;pdfMenu()};
+async function pdfMenu(){const o=PDF;
+  const items=[{t:'طباعة الملف كاملاً ('+o.count+' صفحة)',k:'print'}];
+  if(inEditor())items.push({t:'إضافة صفحة منه إلى الورقة الحالية',k:'add'});
+  items.push({t:'تحويل الصفحات إلى أعمال قابلة للتعديل (مجلد جديد)',k:'import'});
+  const k=await menu('ملف PDF: '+o.name,items);
+  if(k==='print')pdfPrintDialog();if(k==='add')pdfAddPage();if(k==='import')pdfImport()}
+function renderPdfPages(list){return callDirect(()=>Android.renderPdfPages(PDF.id,JSON.stringify(list)),300000)}
+function paperFromMm(w,h){const s=Math.min(w,h),l=Math.max(w,h);
+  const m=PAPERS.find(p=>!p.custom&&Math.abs(p.w-s)<2.5&&Math.abs(p.h-l)<2.5);return m?{n:m.n,w:m.w,h:m.h}:{n:'مخصص',custom:true,w:s,h:l}}
+async function pdfAddPage(){let n=1;
+  if(PDF.count>1){const v=await ask('رقم الصفحة (من 1 إلى '+PDF.count+')','1','إضافة');if(!v)return;n=Math.min(PDF.count,Math.max(1,parseInt(v)||1))}
+  busy(true,'جاري تحويل الصفحة...');const r=await renderPdfPages([n-1]);
+  if(!r.ok||!r.pages.length){busy(false);toast(r.msg||'تعذر التحويل');return}
+  const pg=r.pages[0];try{await addImageFile(await urlToFile(pg.url,'page.jpg'),0,{w:pg.w,h:pg.h})}catch(e){toast('تعذر إضافة الصفحة')}
+  busy(false);renderPanel();changed(true)}
+async function pdfImport(){
+  const max=Math.min(PDF.count,60);if(PDF.count>60)toast('سيتم تحويل أول 60 صفحة');
+  if(inEditor())await saveNow(true,true);
+  const f={id:uid(),name:PDF.name.replace(/\.pdf$/i,''),created:Date.now()};await dbPut('folders',f);
+  const ids=[];busy(true,'جاري تحويل الصفحات...');
+  for(let i=0;i<max;i+=4){const idx=[];for(let j=i;j<Math.min(i+4,max);j++)idx.push(j);
+    $('#busyTxt').textContent=`جاري تحويل الصفحات ${i+1} - ${idx[idx.length-1]+1} من ${max}`;
+    const r=await renderPdfPages(idx);if(!r.ok){toast(r.msg||'توقف التحويل');break}
+    for(const pg of r.pages){
+      P={id:uid(),name:f.name+' - صفحة '+(pg.index+1),folderId:f.id,paper:paperFromMm(pg.w,pg.h),landscape:pg.w>pg.h,elements:[],created:Date.now(),updated:Date.now(),printed:0};
+      assets={};assetsDirty=true;imgCache.clear();procCache.clear();
+      try{await addImageFile(await urlToFile(pg.url,'p.jpg'),0,{w:pg.w,h:pg.h});await saveNow(true,true);ids.push(P.id)}catch(e){}}}
+  const base=Date.now();for(let i=0;i<ids.length;i++){const rec=await dbGet('projects',ids[i]);if(rec){rec.updated=base-i*1000;await dbPut('projects',rec)}}
+  P=null;busy(false);curFolder=f.id;show('home');await loadHome();toast('تم إنشاء مجلد "'+f.name+'" فيه '+ids.length+' صفحة')}
+function pdfPrintDialog(){let tray='main';
+  const html=()=>`<h3>طباعة PDF: ${esc(PDF.name)}</h3><div class="hint" style="text-align:right">${PDF.count} صفحة • ${fmt(Math.min(PDF.w,PDF.h)/10)}×${fmt(Math.max(PDF.w,PDF.h)/10)} سم</div>
+    <div class="frow"><label>الطابعة</label><div style="flex:1;font-weight:700">${PR?esc(PR.name):'لم تُحدد بعد'}</div><button id="prPick">${PR?'تغيير':'بحث'}</button></div>
+    ${[['main','الدرج السفلي'],['rear','الدرج الخلفي']].map(t=>`<button class="mi tog ${tray===t[0]?'on':''}" data-tr="${t[0]}">${t[1]}</button>`).join('')}
+    <div class="frow"><label>عدد النسخ</label><input type="number" id="prCopies" min="1" max="99" value="1"></div>
+    <div class="row"><button class="primary" id="prGo">طباعة مباشرة</button><button id="prSys">عبر نظام أندرويد</button></div>`;
+  const mount=b=>{
+    b.querySelectorAll('[data-tr]').forEach(x=>x.onclick=()=>{tray=x.dataset.tr;const c=b.querySelector('#prCopies').value;b.innerHTML=html();mount(b);b.querySelector('#prCopies').value=c});
+    b.querySelector('#prPick').onclick=async()=>{closeSheet();await choosePrinter();pdfPrintDialog()};
+    b.querySelector('#prGo').onclick=()=>{const c=+b.querySelector('#prCopies').value||1;closeSheet();doPdfPrint('direct',tray,c)};
+    b.querySelector('#prSys').onclick=()=>{closeSheet();doPdfPrint('system')}};
+  openSheet(html(),mount)}
+async function doPdfPrint(mode,tray,copies){
+  if(!HAS_ANDROID){toast('الطباعة تعمل داخل التطبيق على الهاتف');return}
+  if(mode==='system'){Android.printPdf(PDF.id,PDF.name);return}
+  if(!PR&&!await choosePrinter())return;
+  busy(true,'جاري إرسال الملف إلى '+PR.name+'...');
+  const o=await callDirect(()=>Android.directPrintPdf(PR.uri,PDF.id,PDF.w,PDF.h,pickSrc(tray==='rear'?SRC_REAR:SRC_MAIN),copies,PDF.name,JSON.stringify(PR.formats||[]),JSON.stringify(PR.scaling||[])));
+  busy(false);
+  if(o.ok)toast(o.msg);
+  else if(await confirmBox((o.msg||'فشلت الطباعة المباشرة')+'. هل تريد الطباعة عبر نظام أندرويد؟','نعم',false))Android.printPdf(PDF.id,PDF.name)}
+$('#pdfBtn').onclick=openPdfPicker;
+
+openDB().then(loadHome).then(()=>{if(HAS_ANDROID&&Android.appReady)Android.appReady()}).catch(e=>toast('خطأ في التخزين: '+e));
 </script>
 </body>
 </html>

@@ -392,10 +392,15 @@ function analyze(img,pctLo,pctHi){
   return {lo,hi,mean:sum/n};
 }
 function nightToDay(el){
-  const img=imgCache.get(el.asset);if(!img||!img.complete)return;
+  const img=imgCache.get(el.asset);if(!img||!img.complete){toast('الصورة لم تُحمّل بعد');return false}
   const r=analyze(img,0.004,0.996);const m=Math.max(0.02,Math.min(0.9,r.mean));
-  let g=Math.log(m)/Math.log(0.47);g=Math.max(1,Math.min(3.5,g));   // رفع الإضاءة حتى يصبح المتوسط قريباً من ضوء النهار
-  el.adj={lo:r.lo,hi:r.hi,shadow:Math.round((g-1)*40),bright:4,contrast:6,sat:0,warm:8,denoise:g>1.8?45:25,gray:false};
+  let g=Math.log(m)/Math.log(0.55);g=Math.max(1.15,Math.min(4,g));   // رفع الإضاءة حتى يصبح المتوسط قريباً من ضوء النهار
+  el.adj={lo:r.lo,hi:r.hi,exposure:m<0.25?18:8,shadow:Math.round((g-1)*40),highlight:-25,bright:6,contrast:10,sat:22,warm:14,tint:0,denoise:g>1.8?45:20,gray:false};
+  el.filter='day';return true;
+}
+function dayToNight(el){
+  el.adj={exposure:-48,bright:-6,contrast:22,highlight:-55,shadow:0,sat:-40,warm:-42,tint:6,vignette:60,denoise:0,fade:8,gray:false};
+  el.filter='night';return true;
 }
 function autoEnhance(el){const img=imgCache.get(el.asset);if(!img||!img.complete)return;const r=analyze(img,0.01,0.99);const m=Math.max(0.05,Math.min(0.9,r.mean));
   let g=Math.log(m)/Math.log(0.5);g=Math.max(1,Math.min(1.8,g));el.adj={lo:r.lo,hi:r.hi,shadow:Math.round((g-1)*40),bright:0,contrast:6,sat:10,warm:0,denoise:0,gray:false}}
@@ -573,7 +578,7 @@ function renderPanel(){
     if(panelMode==='filters')return renderFilters(el);
     if(panelMode==='frame')return renderFrame(el);
     pn.innerHTML=imgTabs()+`<div class="frow"><label>العرض</label><input type="number" id="fW" step="0.1" min="0.3"><label>الارتفاع</label><input type="number" id="fH" step="0.1" min="0.3"><label>سم</label></div>
-    <div class="tools">${btn('bAdj','ليلي ← نهاري','night')}${btn('bFit','ملاءمة الورقة')}${btn('bFill','ملء الورقة')}${btn('bCenter','توسيط')}${btn('bRot','تدوير 90°')}${btn('bDup','نسخ')}${btn('bTile','تكرار على الورقة')}${btn('bUp','للأمام')}${btn('bDown','للخلف')}${btn('bDel','حذف','danger')}</div>`;
+    <div class="tools">${btn('bAdj','ليلي / نهاري','night')}${btn('bFit','ملاءمة الورقة')}${btn('bFill','ملء الورقة')}${btn('bCenter','توسيط')}${btn('bRot','تدوير 90°')}${btn('bDup','نسخ')}${btn('bTile','تكرار على الورقة')}${btn('bUp','للأمام')}${btn('bDown','للخلف')}${btn('bDel','حذف','danger')}</div>`;
     bindTabs(el);syncFields();
     const setW=v=>{const r=el.h/el.w;el.w=Math.max(3,v*10);el.h=el.w*r;changed(true);syncFields('fW')};
     const setH=v=>{const r=el.w/el.h;el.h=Math.max(3,v*10);el.w=el.h*r;changed(true);syncFields('fH')};
@@ -670,7 +675,7 @@ function renderFrame(el){const pn=$('#panel');const cols=['#ffffff','#000000','#
 function renderAdjust(el){
   const a=adjOf(el);const pn=$('#panel');
   const sl=(k,l,min,max)=>`<div class="slider"><div class="top"><span>${l}</span><span id="v_${k}">${a[k]}</span></div><input type="range" data-k="${k}" min="${min}" max="${max}" value="${a[k]}"></div>`;
-  pn.innerHTML=imgTabs()+`<div class="big2">${btn('aNight','ليلي ← نهاري','night')}${btn('aAuto','تحسين تلقائي')}${btn('aGray','أبيض وأسود','tog'+(a.gray?' on':''))}${btn('aReset','إعادة الأصل')}</div>
+  pn.innerHTML=imgTabs()+`<div class="big2">${btn('aNight','ليلي ← نهاري','night')}${btn('aDark','نهاري ← ليلي','night')}${btn('aAuto','تحسين تلقائي')}${btn('aGray','أبيض وأسود','tog'+(a.gray?' on':''))}${btn('aReset','إعادة الأصل')}</div>
     ${sl('exposure','التعريض',-60,60)}${sl('bright','السطوع',-50,50)}${sl('contrast','التباين',-50,60)}${sl('shadow','إضاءة الظلال',0,100)}${sl('highlight','الإضاءات العالية',-100,60)}
     ${sl('sat','تشبع الألوان',-100,80)}${sl('warm','الدفء (برودة ← دفء)',-50,50)}${sl('tint','الصبغة (أخضر ← أرجواني)',-50,50)}
     ${sl('sharpen','الحدة',0,100)}${sl('denoise','تنعيم التشويش',0,100)}${sl('fade','التلاشي',0,100)}${sl('vignette','تعتيم الأطراف',0,100)}${sl('sepia','لون قديم (سيبيا)',0,100)}
@@ -678,7 +683,8 @@ function renderAdjust(el){
   bindTabs(el);
   pn.querySelectorAll('input[type=range]').forEach(r=>r.oninput=()=>{const k=r.dataset.k;el.adj=Object.assign(adjOf(el),{[k]:+r.value});$('#v_'+k).textContent=r.value;draw();changed()});
   const redo=()=>{renderAdjust(el);changed(true)};
-  $('#aNight').onclick=async()=>{busy(true,'جاري تحويل الصورة...');await sleep(30);nightToDay(el);busy(false);redo();toast('تم التحويل، يمكنك ضبط النتيجة بالأشرطة')};
+  $('#aNight').onclick=async()=>{busy(true,'جاري تحويل الصورة...');await sleep(30);const ok=nightToDay(el);busy(false);if(ok){redo();toast('تم التحويل إلى نهاري، اضبط النتيجة بالأشرطة إن أردت')}};
+  $('#aDark').onclick=async()=>{busy(true,'جاري تحويل الصورة...');await sleep(30);dayToNight(el);busy(false);redo();toast('تم التحويل إلى ليلي')};
   $('#aAuto').onclick=()=>{autoEnhance(el);redo()};
   $('#aGray').onclick=()=>{el.adj=Object.assign(adjOf(el),{gray:!a.gray});redo()};
   $('#aReset').onclick=()=>{el.adj={};delete el.filter;redo()};
@@ -701,27 +707,65 @@ function onSheet(pc,w,h,sh){const k=pc.width/w;const land=w>h;const SW=(land?sh.
   for(const [cx,cy,dx,dy] of [[ox,oy,-1,-1],[ox+w*k,oy,1,-1],[ox+w*k,oy+h*k,1,1],[ox,oy+h*k,-1,1]]){
     x.moveTo(cx+dx*g,cy);x.lineTo(cx+dx*(g+L),cy);x.moveTo(cx,cy+dy*g);x.lineTo(cx,cy+dy*(g+L))}
   x.stroke();return c}
+/* ===== الطباعة المباشرة إلى طابعة الشبكة (بدون تعريف خارجي) ===== */
+let PR=null;try{PR=JSON.parse(localStorage.getItem('pp_printer')||'null')}catch(e){}
+function savePR(){try{localStorage.setItem('pp_printer',JSON.stringify(PR))}catch(e){}}
+let directWait=null;
+window.onDirect=s=>{let o;try{o=JSON.parse(s)}catch(e){return}if(directWait){const f=directWait;directWait=null;f(o)}};
+function callDirect(fn,ms=200000){return new Promise(r=>{directWait=r;setTimeout(()=>{if(directWait===r){directWait=null;r({ok:false,msg:'انتهت مهلة الاتصال بالطابعة',printers:[]})}},ms);try{fn()}catch(e){directWait=null;r({ok:false,msg:String(e),printers:[]})}})}
+const CASS=[[210,297],[215.9,279.4],[148,210],[176,250]];
+const SRC_MAIN=['main','tray-1','bottom','cassette','auto'],SRC_REAR=['rear','manual','by-pass-tray','alternate','top','tray-2'];
+function pickSrc(list){const s=(PR&&PR.sources)||[];for(const k of list)if(s.includes(k))return k;return s.length?'':list[0]}
+async function connectPrinter(uri){busy(true,'جاري الاتصال بالطابعة...');const info=await callDirect(()=>Android.queryPrinter(uri),25000);busy(false);
+  if(!info.ok)return info;PR={uri,name:info.model||uri,formats:info.formats||[],sources:info.sources||[],scaling:info.scaling||[]};savePR();return info}
+async function choosePrinter(){
+  if(!HAS_ANDROID){toast('البحث عن الطابعات يعمل داخل التطبيق على الهاتف');return false}
+  busy(true,'جاري البحث عن الطابعات في الشبكة...');const o=await callDirect(()=>Android.discoverPrinters(),20000);busy(false);
+  const items=(o.printers||[]).map(p=>({t:p.name+(p.model&&p.model!==p.name?' ('+p.model+')':''),k:p.uri}));
+  items.push({t:'إدخال عنوان IP للطابعة يدوياً',k:'__ip'});
+  if(!(o.printers||[]).length)toast('لم يُعثر على طابعة تلقائياً، تأكد أن الهاتف والطابعة على نفس الواي فاي');
+  let uri=await menu('اختر الطابعة',items);if(!uri)return false;
+  if(uri==='__ip'){const ip=await ask('عنوان IP للطابعة (تجده في الطابعة: الإعدادات > إعدادات الشبكة)',(PR&&PR.ip)||'192.168.1.','اتصال');if(!ip)return false;
+    for(const path of ['ipp/print','ipp','']){const r=await connectPrinter(`ipp://${ip.trim()}:631/${path}`);if(r.ok){PR.ip=ip.trim();savePR();toast('تم الاتصال: '+PR.name);return true}}
+    toast('تعذر الاتصال بالطابعة على هذا العنوان');return false}
+  const r=await connectPrinter(uri);if(!r.ok){toast(r.msg);return false}toast('تم الاتصال: '+PR.name);return true}
+
 $('#printBtn').onclick=async()=>{
   if(!P.elements.length){toast('أضف صورة أولاً');return}
   crop=null;sel=null;panelMode='main';renderPanel();draw();
-  const pg=pageWH();const isStd=s=>Math.abs(Math.min(pg.w,pg.h)-s[0])<1.5&&Math.abs(Math.max(pg.w,pg.h)-s[1])<1.5;
-  let sheet=null;
-  if(!isStd([210,297])&&!isStd([297,420])){
-    const fitsA4=Math.min(pg.w,pg.h)<=200&&Math.max(pg.w,pg.h)<=287;
-    const items=[{t:'ورق بنفس المقاس ('+paperLabel(P)+') في الدرج الخلفي',k:'same'}];
-    if(fitsA4)items.unshift({t:'ورقة A4 عادية من الدرج السفلي (بالمقاس الحقيقي + علامات قص)',k:'a4'});
-    const k=await menu('ما الورق الموجود في الطابعة؟',items);if(!k)return;
-    if(k==='a4')sheet={w:210,h:297};
-  }
-  busy(true,'جاري تجهيز الطباعة بالمقاس الحقيقي...');await sleep(40);
-  try{let c=renderPage(4200);let {w,h}=pageWH();
-    if(sheet){c=onSheet(c,w,h,sheet);w=sheet.w;h=sheet.h}
-    const data=c.toDataURL('image/jpeg',0.93);
-    P.printed=(P.printed||0)+1;P.lastPrinted=Date.now();await saveNow(true);busy(false);
-    if(HAS_ANDROID)Android.printImage(data,w,h,P.name);
-    else{const a=document.createElement('a');a.href=data;a.download=P.name+'.jpg';a.click()}
-  }catch(e){busy(false);toast('تعذر التجهيز: الصورة كبيرة جداً')}
+  const pg=pageWH();const pw=Math.min(pg.w,pg.h),ph=Math.max(pg.w,pg.h);
+  const inCass=CASS.some(([a,b])=>Math.abs(pw-a)<1.5&&Math.abs(ph-b)<1.5);const fitsA4=pw<=200&&ph<=287;
+  const trays=inCass?[['main','الدرج السفلي'],['rear','الدرج الخلفي']]:[...(fitsA4?[['a4','ورقة A4 من الدرج السفلي (مقاس حقيقي + علامات قص)']]:[]),['rear','ورق '+paperLabel(P)+' في الدرج الخلفي']];
+  let tray=trays[0][0];
+  const html=()=>`<h3>طباعة: ${esc(paperLabel(P))}</h3>
+    <div class="frow"><label>الطابعة</label><div style="flex:1;font-weight:700">${PR?esc(PR.name):'لم تُحدد بعد'}</div><button id="prPick">${PR?'تغيير':'بحث'}</button></div>
+    <div class="hint" style="text-align:right">مكان الورق</div>
+    ${trays.map(t=>`<button class="mi tog ${tray===t[0]?'on':''}" data-tr="${t[0]}">${esc(t[1])}</button>`).join('')}
+    <div class="frow"><label>عدد النسخ</label><input type="number" id="prCopies" min="1" max="99" value="1"></div>
+    <div class="row"><button class="primary" id="prGo">طباعة مباشرة</button><button id="prSys">عبر نظام أندرويد</button></div>`;
+  const mount=b=>{
+    b.querySelectorAll('[data-tr]').forEach(x=>x.onclick=()=>{tray=x.dataset.tr;const c=b.querySelector('#prCopies').value;b.innerHTML=html();mount(b);b.querySelector('#prCopies').value=c});
+    b.querySelector('#prPick').onclick=async()=>{closeSheet();await choosePrinter();$('#printBtn').onclick()};
+    b.querySelector('#prGo').onclick=()=>{const c=+b.querySelector('#prCopies').value||1;closeSheet();doPrint('direct',tray,c)};
+    b.querySelector('#prSys').onclick=()=>{closeSheet();doPrint('system',tray,1)}};
+  openSheet(html(),mount);
 };
+async function doPrint(mode,tray,copies){
+  if(mode==='direct'){if(!HAS_ANDROID){toast('الطباعة المباشرة تعمل داخل التطبيق على الهاتف');return}if(!PR&&!await choosePrinter())return}
+  busy(true,'جاري تجهيز الطباعة بالمقاس الحقيقي...');await sleep(40);
+  let data,w,h;
+  try{let c=renderPage(4200);({w,h}=pageWH());
+    if(tray==='a4'){c=onSheet(c,w,h,{w:210,h:297});const L=w>h;w=L?297:210;h=L?210:297}
+    data=c.toDataURL('image/jpeg',0.93)}catch(e){busy(false);toast('تعذر التجهيز: الصورة كبيرة جداً');return}
+  P.printed=(P.printed||0)+1;P.lastPrinted=Date.now();await saveNow(true);
+  if(mode==='system'){busy(false);if(HAS_ANDROID)Android.printImage(data,w,h,P.name);else{const a=document.createElement('a');a.href=data;a.download=P.name+'.jpg';a.click()}return}
+  const src=pickSrc(tray==='rear'?SRC_REAR:SRC_MAIN);
+  busy(true,'جاري الإرسال إلى '+PR.name+'...');
+  const o=await callDirect(()=>Android.directPrint(PR.uri,data,w,h,src,copies,P.name,JSON.stringify(PR.formats||[]),JSON.stringify(PR.scaling||[])));
+  busy(false);
+  if(o.ok){toast(o.msg)}
+  else if(await confirmBox((o.msg||'فشلت الطباعة المباشرة')+'. هل تريد الطباعة عبر نظام أندرويد بدلاً منها؟','نعم',false)){Android.printImage(data,w,h,P.name)}
+}
 async function exportImage(){if(!P.elements.length){toast('لا يوجد محتوى');return}
   busy(true,'جاري الحفظ...');await sleep(40);
   try{const data=renderPage(4200).toDataURL('image/jpeg',0.95);busy(false);

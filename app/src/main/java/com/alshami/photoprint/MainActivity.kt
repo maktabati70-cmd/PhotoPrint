@@ -126,6 +126,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun sendJs(o: org.json.JSONObject) {
+        val js = "window.onDirect && window.onDirect(" + org.json.JSONObject.quote(o.toString()) + ")"
+        runOnUiThread { web.evaluateJavascript(js, null) }
+    }
+
     private fun decodeDataUrl(dataUrl: String): ByteArray {
         val comma = dataUrl.indexOf(',')
         val b64 = if (comma >= 0) dataUrl.substring(comma + 1) else dataUrl
@@ -212,6 +217,39 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun saveImage(dataUrl: String, name: String): Boolean =
             try { saveToGallery(decodeDataUrl(dataUrl), name) } catch (e: Exception) { false }
+
+        @JavascriptInterface
+        fun discoverPrinters() {
+            Thread {
+                val list = DirectPrinter.discover(this@MainActivity)
+                sendJs(org.json.JSONObject().put("type", "found").put("printers", list))
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun queryPrinter(uri: String) {
+            Thread {
+                val res = try { DirectPrinter.query(uri) } catch (e: Exception) {
+                    org.json.JSONObject().put("ok", false).put("msg", "تعذر الاتصال بالطابعة: " + (e.message ?: ""))
+                }
+                sendJs(res.put("type", "info").put("uri", uri))
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun directPrint(uri: String, dataUrl: String, wMm: Double, hMm: Double, source: String,
+                        copies: Int, name: String, formatsJson: String, scalingJson: String) {
+            Thread {
+                val res = try {
+                    val f = org.json.JSONArray(formatsJson); val sc = org.json.JSONArray(scalingJson)
+                    DirectPrinter.print(uri, decodeDataUrl(dataUrl), wMm, hMm, source, copies, name,
+                        List(f.length()) { f.getString(it) }, List(sc.length()) { sc.getString(it) })
+                } catch (e: Exception) {
+                    org.json.JSONObject().put("ok", false).put("msg", "فشل الإرسال: " + (e.message ?: ""))
+                }
+                sendJs(res.put("type", "printed"))
+            }.start()
+        }
 
         @JavascriptInterface
         fun openUrl(url: String) {

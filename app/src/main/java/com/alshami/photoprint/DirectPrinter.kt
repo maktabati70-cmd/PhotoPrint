@@ -1,0 +1,285 @@
+package com.alshami.photoprint
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.pdf.PdfDocument
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+/**
+ * طباعة مباشرة إلى طابعات الشبكة (كانون GX6140 وغيرها) عبر بروتوكول IPP
+ * دون الحاجة إلى تعريف أو تطبيق خدمة طباعة خارجي.
+ */
+object DirectPrinter {
+
+    // ---------------- اكتشاف الطابعات في الشبكة ----------------
+    fun discover(ctx: Context, seconds: Long = 5): JSONArray {
+        val nsd = ctx.getSystemService(Context.NSD_SERVICE) as NsdManager
+        val wifi = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val lock = wifi.createMulticastLock("photoprint").apply { setReferenceCounted(false) }
+        val found = java.util.Collections.synchronizedList(mutableListOf<NsdServiceInfo>())
+        val out = JSONArray()
+        try {
+            lock.acquire()
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onServiceFound(s: NsdServiceInfo) { found.add(s) }
+                override fun onServiceLost(s: NsdServiceInfo) {}
+                override fun onDiscoveryStarted(t: String) {}
+                override fun onDiscoveryStopped(t: String) {}
+                override fun onStartDiscoveryFailed(t: String, e: Int) {}
+                override fun onStopDiscoveryFailed(t: String, e: Int) {}
+            }
+            nsd.discoverServices("_ipp._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
+            Thread.sleep(seconds * 1000)
+            try { nsd.stopServiceDiscovery(listener) } catch (_: Exception) {}
+
+            val seen = HashSet<String>()
+            for (s in found.toList()) {
+                val r = resolve(nsd, s) ?: continue
+                val addr = r.host ?: continue
+                val host = if (addr is Inet4Address) addr.hostAddress else "[" + addr.hostAddress?.substringBefore('%') + "]"
+                if (host == null || !seen.add(host)) continue
+                val rp = r.attributes["rp"]?.let { String(it) } ?: "ipp/print"
+                val model = r.attributes["ty"]?.let { String(it) } ?: r.serviceName
+                out.put(JSONObject().apply {
+                    put("name", r.serviceName)
+                    put("model", model)
+                    put("uri", "ipp://$host:${r.port}/${rp.trimStart('/')}")
+                })
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { lock.release() } catch (_: Exception) {}
+        }
+        return out
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolve(nsd: NsdManager, s: NsdServiceInfo): NsdServiceInfo? {
+        val latch = CountDownLatch(1)
+        var res: NsdServiceInfo? = null
+        try {
+            nsd.resolveService(s, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(i: NsdServiceInfo, e: Int) { latch.countDown() }
+                override fun onServiceResolved(i: NsdServiceInfo) { res = i; latch.countDown() }
+            })
+            latch.await(4, TimeUnit.SECONDS)
+        } catch (_: Exception) {}
+        return res
+    }
+
+    // ---------------- ترميز IPP ----------------
+    private class W {
+        val o = ByteArrayOutputStream()
+        fun b(v: Int) = o.write(v and 0xFF)
+        fun s(v: Int) { b(v shr 8); b(v) }
+        fun i(v: Int) { b(v shr 24); b(v shr 16); b(v shr 8); b(v) }
+        fun attr(tag: Int, name: String, value: ByteArray) {
+            b(tag); val n = name.toByteArray(Charsets.UTF_8); s(n.size); o.write(n); s(value.size); o.write(value)
+        }
+        fun str(tag: Int, name: String, v: String) = attr(tag, name, v.toByteArray(Charsets.UTF_8))
+        fun int(tag: Int, name: String, v: Int) =
+            attr(tag, name, byteArrayOf((v shr 24).toByte(), (v shr 16).toByte(), (v shr 8).toByte(), v.toByte()))
+    }
+
+    private const val T_OP = 0x01; private const val T_JOB = 0x02; private const val T_END = 0x03
+    private const val INT = 0x21; private const val ENUM = 0x23; private const val BEG = 0x34; private const val ENDC = 0x37
+    private const val MEMBER = 0x4A; private const val NAME = 0x42; private const val KEYWORD = 0x44
+    private const val URI = 0x45; private const val CHARSET = 0x47; private const val LANG = 0x48; private const val MIME = 0x49
+
+    private var reqId = 1
+
+    private fun opHeader(op: Int, uri: String): W {
+        val w = W()
+        w.b(2); w.b(0); w.s(op); w.i(reqId++)
+        w.b(T_OP)
+        w.str(CHARSET, "attributes-charset", "utf-8")
+        w.str(LANG, "attributes-natural-language", "en")
+        w.str(URI, "printer-uri", uri)
+        w.str(NAME, "requesting-user-name", "PhotoPrint")
+        return w
+    }
+
+    private fun httpUrl(ippUri: String): String =
+        ippUri.replaceFirst("ipp://", "http://").replaceFirst("ipps://", "https://")
+
+    private fun post(ippUri: String, body: ByteArray, readTimeout: Int = 30000): ByteArray {
+        val c = URL(httpUrl(ippUri)).openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.connectTimeout = 8000
+        c.readTimeout = readTimeout
+        c.setRequestProperty("Content-Type", "application/ipp")
+        c.setFixedLengthStreamingMode(body.size)
+        c.outputStream.use { it.write(body) }
+        val code = c.responseCode
+        if (code != 200) throw Exception("HTTP $code")
+        return c.inputStream.use { it.readBytes() }
+    }
+
+    private class Resp(val status: Int, val attrs: Map<String, List<Pair<Int, ByteArray>>>) {
+        fun strings(n: String) = attrs[n]?.filter { it.first >= 0x40 }?.map { String(it.second, Charsets.UTF_8) } ?: emptyList()
+        fun ints(n: String) = attrs[n]?.filter { it.second.size == 4 }?.map {
+            val b = it.second; (b[0].toInt() and 255 shl 24) or (b[1].toInt() and 255 shl 16) or (b[2].toInt() and 255 shl 8) or (b[3].toInt() and 255)
+        } ?: emptyList()
+    }
+
+    private fun parse(r: ByteArray): Resp {
+        if (r.size < 8) throw Exception("رد غير صالح من الطابعة")
+        val status = (r[2].toInt() and 255 shl 8) or (r[3].toInt() and 255)
+        val map = LinkedHashMap<String, MutableList<Pair<Int, ByteArray>>>()
+        var p = 8
+        var cur = ""
+        var depth = 0
+        fun u16(): Int { val v = (r[p].toInt() and 255 shl 8) or (r[p + 1].toInt() and 255); p += 2; return v }
+        while (p < r.size) {
+            val tag = r[p++].toInt() and 255
+            if (tag == T_END) break
+            if (tag < 0x10) continue
+            if (p + 2 > r.size) break
+            val nl = u16(); val name = String(r, p, nl, Charsets.UTF_8); p += nl
+            val vl = u16(); val v = r.copyOfRange(p, p + vl); p += vl
+            if (tag == BEG) { if (nl > 0) cur = name; depth++; continue }
+            if (tag == ENDC) { depth--; continue }
+            if (depth > 0) continue           // نتجاهل محتوى المجموعات المتداخلة
+            if (nl > 0) cur = name
+            map.getOrPut(cur) { mutableListOf() }.add(tag to v)
+        }
+        return Resp(status, map)
+    }
+
+    // ---------------- معلومات الطابعة ----------------
+    fun query(uri: String): JSONObject {
+        val w = opHeader(0x000B, uri)
+        val req = listOf("printer-make-and-model", "printer-name", "document-format-supported",
+            "media-source-supported", "print-scaling-supported", "printer-state", "printer-state-reasons",
+            "media-ready")
+        w.str(KEYWORD, "requested-attributes", req[0])
+        for (a in req.drop(1)) w.str(KEYWORD, "", a)
+        w.b(T_END)
+        val r = parse(post(uri, w.o.toByteArray(), 15000))
+        if (r.status >= 0x0400) throw Exception("الطابعة رفضت الطلب (0x${r.status.toString(16)})")
+        return JSONObject().apply {
+            put("ok", true)
+            put("model", r.strings("printer-make-and-model").firstOrNull() ?: r.strings("printer-name").firstOrNull() ?: "")
+            put("formats", JSONArray(r.strings("document-format-supported")))
+            put("sources", JSONArray(r.strings("media-source-supported")))
+            put("scaling", JSONArray(r.strings("print-scaling-supported")))
+            put("reasons", JSONArray(r.strings("printer-state-reasons")))
+            put("ready", JSONArray(r.strings("media-ready")))
+            put("state", r.ints("printer-state").firstOrNull() ?: 0)
+        }
+    }
+
+    // ---------------- الطباعة ----------------
+    fun print(
+        uri: String, jpeg: ByteArray, wMm: Double, hMm: Double, source: String,
+        copies: Int, jobName: String, formats: List<String>, scaling: List<String>
+    ): JSONObject {
+        // الورقة تدخل الطابعة عمودية دائماً
+        var bytes = jpeg
+        val landscape = wMm > hMm
+        val pw = minOf(wMm, hMm); val ph = maxOf(wMm, hMm)
+        if (landscape) bytes = rotate90(jpeg)
+
+        val usePdf = !formats.contains("image/jpeg") && formats.contains("application/pdf")
+        if (!usePdf && formats.isNotEmpty() && !formats.contains("image/jpeg"))
+            throw Exception("الطابعة لا تقبل صور JPEG ولا PDF مباشرة، استخدم الطباعة عبر النظام")
+        val doc = if (usePdf) toPdf(bytes, pw, ph) else bytes
+        val fmt = if (usePdf) "application/pdf" else "image/jpeg"
+
+        fun build(withMediaCol: Boolean): ByteArray {
+            val w = opHeader(0x0002, uri)
+            w.str(NAME, "job-name", jobName.ifBlank { "PhotoPrint" }.take(60))
+            w.str(MIME, "document-format", fmt)
+            w.b(T_JOB)
+            w.int(INT, "copies", copies.coerceIn(1, 99))
+            w.str(KEYWORD, "print-color-mode", "color")
+            if (scaling.isEmpty() || scaling.contains("none")) w.str(KEYWORD, "print-scaling", "none")
+            if (withMediaCol) {
+                w.attr(BEG, "media-col", ByteArray(0))
+                w.str(MEMBER, "", "media-size"); w.attr(BEG, "", ByteArray(0))
+                w.str(MEMBER, "", "x-dimension"); w.int(INT, "", (pw * 100).roundToInt())
+                w.str(MEMBER, "", "y-dimension"); w.int(INT, "", (ph * 100).roundToInt())
+                w.attr(ENDC, "", ByteArray(0))
+                if (source.isNotBlank()) { w.str(MEMBER, "", "media-source"); w.str(KEYWORD, "", source) }
+                w.attr(ENDC, "", ByteArray(0))
+            } else {
+                w.str(KEYWORD, "media", mediaName(pw, ph))
+            }
+            w.b(T_END)
+            w.o.write(doc)
+            return w.o.toByteArray()
+        }
+
+        var r = parse(post(uri, build(true), 180000))
+        if (r.status == 0x040B || r.status == 0x0400) {
+            // بعض الطابعات ترفض media-col: نعيد المحاولة باسم المقاس فقط
+            r = parse(post(uri, build(false), 180000))
+        }
+        val ok = r.status < 0x0400
+        return JSONObject().apply {
+            put("ok", ok)
+            put("status", r.status)
+            put("msg", if (ok) "تم إرسال الطباعة إلى الطابعة" else statusText(r.status))
+        }
+    }
+
+    private fun statusText(s: Int) = when (s) {
+        0x040A -> "الطابعة لا تدعم صيغة الملف"
+        0x040B -> "الطابعة لا تدعم هذا المقاس أو هذا الدرج"
+        0x0507 -> "الطابعة مشغولة، حاول بعد قليل"
+        0x0506 -> "الطابعة متوقفة أو لا تقبل مهام الآن"
+        else -> "رفضت الطابعة المهمة (رمز 0x${s.toString(16)})"
+    }
+
+    private fun mediaName(w: Double, h: Double): String {
+        fun near(a: Double, b: Double) = kotlin.math.abs(a - b) < 1.5
+        return when {
+            near(w, 210.0) && near(h, 297.0) -> "iso_a4_210x297mm"
+            near(w, 148.0) && near(h, 210.0) -> "iso_a5_148x210mm"
+            near(w, 105.0) && near(h, 148.0) -> "iso_a6_105x148mm"
+            near(w, 176.0) && near(h, 250.0) -> "iso_b5_176x250mm"
+            near(w, 297.0) && near(h, 420.0) -> "iso_a3_297x420mm"
+            near(w, 215.9) && near(h, 279.4) -> "na_letter_8.5x11in"
+            near(w, 215.9) && near(h, 355.6) -> "na_legal_8.5x14in"
+            near(w, 101.6) && near(h, 152.4) -> "na_index-4x6_4x6in"
+            near(w, 127.0) && near(h, 177.8) -> "na_5x7_5x7in"
+            near(w, 203.2) && near(h, 254.0) -> "na_govt-letter_8x10in"
+            else -> "custom_${(w * 10).roundToInt() / 10.0}x${(h * 10).roundToInt() / 10.0}mm"
+        }
+    }
+
+    private fun rotate90(jpeg: ByteArray): ByteArray {
+        val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return jpeg
+        val r = Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(90f) }, true)
+        val o = ByteArrayOutputStream(); r.compress(Bitmap.CompressFormat.JPEG, 93, o)
+        if (r != b) r.recycle(); b.recycle()
+        return o.toByteArray()
+    }
+
+    private fun toPdf(jpeg: ByteArray, wMm: Double, hMm: Double): ByteArray {
+        val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: throw Exception("تعذر تجهيز الصورة")
+        val pw = (wMm / 25.4 * 72).roundToInt(); val ph = (hMm / 25.4 * 72).roundToInt()
+        val pdf = PdfDocument()
+        val page = pdf.startPage(PdfDocument.PageInfo.Builder(pw, ph, 1).create())
+        page.canvas.drawBitmap(b, null, RectF(0f, 0f, pw.toFloat(), ph.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+        pdf.finishPage(page)
+        val o = ByteArrayOutputStream(); pdf.writeTo(o); pdf.close(); b.recycle()
+        return o.toByteArray()
+    }
+}

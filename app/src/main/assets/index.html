@@ -693,11 +693,30 @@ function renderPage(maxPx){
   for(const key of [...procCache.keys()])if(key.endsWith('|f'))procCache.delete(key);
   return c;
 }
+// يضع الصفحة بمقاسها الحقيقي في منتصف ورقة أكبر مع علامات قص
+function onSheet(pc,w,h,sh){const k=pc.width/w;const land=w>h;const SW=(land?sh.h:sh.w),SH=(land?sh.w:sh.h);
+  const c=document.createElement('canvas');c.width=Math.round(SW*k);c.height=Math.round(SH*k);const x=c.getContext('2d');
+  x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);const ox=(SW-w)/2*k,oy=(SH-h)/2*k;x.drawImage(pc,ox,oy,w*k,h*k);
+  x.strokeStyle='#888';x.lineWidth=Math.max(1,0.2*k);const g=1.5*k,L=5*k;x.beginPath();
+  for(const [cx,cy,dx,dy] of [[ox,oy,-1,-1],[ox+w*k,oy,1,-1],[ox+w*k,oy+h*k,1,1],[ox,oy+h*k,-1,1]]){
+    x.moveTo(cx+dx*g,cy);x.lineTo(cx+dx*(g+L),cy);x.moveTo(cx,cy+dy*g);x.lineTo(cx,cy+dy*(g+L))}
+  x.stroke();return c}
 $('#printBtn').onclick=async()=>{
   if(!P.elements.length){toast('أضف صورة أولاً');return}
   crop=null;sel=null;panelMode='main';renderPanel();draw();
+  const pg=pageWH();const isStd=s=>Math.abs(Math.min(pg.w,pg.h)-s[0])<1.5&&Math.abs(Math.max(pg.w,pg.h)-s[1])<1.5;
+  let sheet=null;
+  if(!isStd([210,297])&&!isStd([297,420])){
+    const fitsA4=Math.min(pg.w,pg.h)<=200&&Math.max(pg.w,pg.h)<=287;
+    const items=[{t:'ورق بنفس المقاس ('+paperLabel(P)+') في الدرج الخلفي',k:'same'}];
+    if(fitsA4)items.unshift({t:'ورقة A4 عادية من الدرج السفلي (بالمقاس الحقيقي + علامات قص)',k:'a4'});
+    const k=await menu('ما الورق الموجود في الطابعة؟',items);if(!k)return;
+    if(k==='a4')sheet={w:210,h:297};
+  }
   busy(true,'جاري تجهيز الطباعة بالمقاس الحقيقي...');await sleep(40);
-  try{const c=renderPage(4200);const data=c.toDataURL('image/jpeg',0.93);const {w,h}=pageWH();
+  try{let c=renderPage(4200);let {w,h}=pageWH();
+    if(sheet){c=onSheet(c,w,h,sheet);w=sheet.w;h=sheet.h}
+    const data=c.toDataURL('image/jpeg',0.93);
     P.printed=(P.printed||0)+1;P.lastPrinted=Date.now();await saveNow(true);busy(false);
     if(HAS_ANDROID)Android.printImage(data,w,h,P.name);
     else{const a=document.createElement('a');a.href=data;a.download=P.name+'.jpg';a.click()}

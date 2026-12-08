@@ -39,7 +39,7 @@ class ImagePrintAdapter(
         }
         attrs = newAttributes
         val info = PrintDocumentInfo.Builder("$name.pdf")
-            .setContentType(PrintDocumentInfo.CONTENT_TYPE_PHOTO)
+            .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
             .setPageCount(1)
             .build()
         callback.onLayoutFinished(info, newAttributes != oldAttributes)

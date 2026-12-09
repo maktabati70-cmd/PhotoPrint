@@ -133,6 +133,10 @@ object DirectPrinter {
 
     private class Resp(val status: Int, val attrs: Map<String, List<Pair<Int, ByteArray>>>) {
         fun strings(n: String) = attrs[n]?.filter { it.first >= 0x40 }?.map { String(it.second, Charsets.UTF_8) } ?: emptyList()
+        /** قيم الدقة (وسم 0x32): أول 4 بايت هي الدقة الأفقية بالنقطة/إنش */
+        fun dpis(n: String) = attrs[n]?.filter { it.first == 0x32 && it.second.size >= 9 && it.second[8].toInt() == 3 }?.map {
+            val b = it.second; (b[0].toInt() and 255 shl 24) or (b[1].toInt() and 255 shl 16) or (b[2].toInt() and 255 shl 8) or (b[3].toInt() and 255)
+        } ?: emptyList()
         fun ints(n: String) = attrs[n]?.filter { it.second.size == 4 }?.map {
             val b = it.second; (b[0].toInt() and 255 shl 24) or (b[1].toInt() and 255 shl 16) or (b[2].toInt() and 255 shl 8) or (b[3].toInt() and 255)
         } ?: emptyList()
@@ -167,7 +171,7 @@ object DirectPrinter {
         val w = opHeader(0x000B, uri)
         val req = listOf("printer-make-and-model", "printer-name", "document-format-supported",
             "media-source-supported", "print-scaling-supported", "printer-state", "printer-state-reasons",
-            "media-ready")
+            "media-ready", "pwg-raster-document-resolution-supported", "pwg-raster-document-type-supported")
         w.str(KEYWORD, "requested-attributes", req[0])
         for (a in req.drop(1)) w.str(KEYWORD, "", a)
         w.b(T_END)
@@ -182,34 +186,49 @@ object DirectPrinter {
             put("reasons", JSONArray(r.strings("printer-state-reasons")))
             put("ready", JSONArray(r.strings("media-ready")))
             put("state", r.ints("printer-state").firstOrNull() ?: 0)
+            put("res", JSONArray(r.dpis("pwg-raster-document-resolution-supported")))
+            put("types", JSONArray(r.strings("pwg-raster-document-type-supported")))
         }
     }
 
     // ---------------- الطباعة ----------------
     fun print(
         uri: String, jpeg: ByteArray, wMm: Double, hMm: Double, source: String,
-        copies: Int, jobName: String, formats: List<String>, scaling: List<String>
+        copies: Int, jobName: String, info: JSONObject, method: String
     ): JSONObject {
-        // الورقة تدخل الطابعة عمودية دائماً
-        var bytes = jpeg
-        val landscape = wMm > hMm
-        val pw = minOf(wMm, hMm); val ph = maxOf(wMm, hMm)
-        if (landscape) bytes = rotate90(jpeg)
+        fun list(k: String): List<String> { val a = info.optJSONArray(k) ?: return emptyList(); return List(a.length()) { a.optString(it) } }
+        val formats = list("formats"); val scaling = list("scaling"); val types = list("types")
+        val resA = info.optJSONArray("res"); val res = if (resA == null) emptyList() else List(resA.length()) { resA.optInt(it) }
 
-        // PDF أولاً: مقاس الصفحة الفعلي مكتوب داخله فتُطبع بحجمها الحقيقي
-        val usePdf = formats.isEmpty() || formats.contains("application/pdf")
-        if (!usePdf && !formats.contains("image/jpeg"))
-            throw Exception("الطابعة لا تقبل صور JPEG ولا PDF مباشرة، استخدم الطباعة عبر النظام")
-        val doc = if (usePdf) toPdf(bytes, pw, ph) else setJpegDpi(bytes, pw)
-        val fmt = if (usePdf) "application/pdf" else "image/jpeg"
-        // الصورة بحجم الورقة تماماً: للـ PDF بلا تكبير، وللصورة "ملء" الورقة
-        val scaleMode = when {
-            usePdf -> if (scaling.isEmpty() || scaling.contains("none")) "none" else null
-            scaling.contains("fill") -> "fill"
-            scaling.isEmpty() || scaling.contains("auto") -> "auto"
-            else -> null
+        // الورقة تدخل الطابعة عمودية دائماً
+        val pw = minOf(wMm, hMm); val ph = maxOf(wMm, hMm)
+        val bytes = if (wMm > hMm) rotate90(jpeg) else jpeg
+
+        val m = when (method) {
+            "pwg", "pdf", "jpeg" -> method
+            else -> when {
+                formats.contains("image/pwg-raster") -> "pwg"
+                formats.contains("application/pdf") || formats.isEmpty() -> "pdf"
+                formats.contains("image/jpeg") -> "jpeg"
+                else -> throw Exception("الطابعة لا تقبل PWG ولا PDF ولا JPEG، استخدم الطباعة عبر النظام")
+            }
         }
-        return sendDoc(uri, doc, fmt, pw, ph, source, copies, jobName, scaleMode)
+        val noScale = if (scaling.isEmpty() || scaling.contains("none")) "none" else null
+        val r = when (m) {
+            "pwg" -> {
+                // الدقة: 300 إن وُجدت، وإلا أقرب دقة مدعومة
+                val dpi = when { res.isEmpty() || res.contains(300) -> 300; else -> res.minByOrNull { kotlin.math.abs(it - 300) }!! }
+                val gray = types.isNotEmpty() && types.none { it.startsWith("srgb") }
+                val doc = PwgRaster.encode(bytes, pw, ph, dpi, gray)
+                sendDoc(uri, doc, "image/pwg-raster", pw, ph, source, copies, jobName, noScale).put("method", "PWG ${dpi}dpi")
+            }
+            "pdf" -> sendDoc(uri, toPdf(bytes, pw, ph), "application/pdf", pw, ph, source, copies, jobName, noScale).put("method", "PDF")
+            else -> {
+                val sc = when { scaling.contains("fill") -> "fill"; scaling.isEmpty() || scaling.contains("auto") -> "auto"; else -> null }
+                sendDoc(uri, setJpegDpi(bytes, pw), "image/jpeg", pw, ph, source, copies, jobName, sc).put("method", "JPEG")
+            }
+        }
+        return r
     }
 
     /** طباعة ملف PDF كامل كما هو */

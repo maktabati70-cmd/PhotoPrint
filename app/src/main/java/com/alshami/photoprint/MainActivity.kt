@@ -536,14 +536,14 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun directPrint(uri: String, dataUrl: String, wMm: Double, hMm: Double, source: String,
-                        copies: Int, name: String, formatsJson: String, scalingJson: String) {
+                        copies: Int, name: String, printerJson: String, method: String) {
             Thread {
                 val res = try {
-                    val f = org.json.JSONArray(formatsJson); val sc = org.json.JSONArray(scalingJson)
-                    DirectPrinter.print(uri, decodeDataUrl(dataUrl), wMm, hMm, source, copies, name,
-                        List(f.length()) { f.getString(it) }, List(sc.length()) { sc.getString(it) })
+                    DirectPrinter.print(uri, decodeDataUrl(dataUrl), wMm, hMm, source, copies, name, JSONObject(printerJson), method)
+                } catch (e: OutOfMemoryError) {
+                    JSONObject().put("ok", false).put("msg", "الذاكرة لا تكفي لهذا المقاس، جرّب طريقة PDF")
                 } catch (e: Exception) {
-                    org.json.JSONObject().put("ok", false).put("msg", "فشل الإرسال: " + (e.message ?: ""))
+                    JSONObject().put("ok", false).put("msg", "فشل الإرسال: " + (e.message ?: ""))
                 }
                 sendJs(res.put("type", "printed"))
             }.start()

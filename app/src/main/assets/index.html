@@ -757,7 +757,9 @@ const CASS=[[210,297],[215.9,279.4],[148,210],[176,250]];
 const SRC_MAIN=['main','tray-1','bottom','cassette','auto'],SRC_REAR=['rear','manual','by-pass-tray','alternate','top','tray-2'];
 function pickSrc(list){const s=(PR&&PR.sources)||[];for(const k of list)if(s.includes(k))return k;return s.length?'':list[0]}
 async function connectPrinter(uri){busy(true,'جاري الاتصال بالطابعة...');const info=await callDirect(()=>Android.queryPrinter(uri),25000);busy(false);
-  if(!info.ok)return info;PR={uri,name:info.model||uri,formats:info.formats||[],sources:info.sources||[],scaling:info.scaling||[]};savePR();return info}
+  if(!info.ok)return info;PR={uri,name:info.model||uri,formats:info.formats||[],sources:info.sources||[],scaling:info.scaling||[],res:info.res||[],types:info.types||[],v:2,ip:PR&&PR.ip,method:(PR&&PR.method)||'auto'};savePR();return info}
+function fmtSupport(){if(!PR||!PR.formats)return '';const f=PR.formats,o=[];if(f.includes('image/pwg-raster'))o.push('PWG');if(f.includes('application/pdf'))o.push('PDF');if(f.includes('image/jpeg'))o.push('JPEG');if(f.includes('image/urf'))o.push('URF');
+  return 'الطابعة تدعم: '+(o.join('، ')||'غير معروف')+(PR.res&&PR.res.length?' • الدقة: '+PR.res.join('/'):'')}
 async function choosePrinter(){
   if(!HAS_ANDROID){toast('البحث عن الطابعات يعمل داخل التطبيق على الهاتف');return false}
   busy(true,'جاري البحث عن الطابعات في الشبكة...');const o=await callDirect(()=>Android.discoverPrinters(),20000);busy(false);
@@ -782,8 +784,12 @@ $('#printBtn').onclick=async()=>{
     <div class="hint" style="text-align:right">مكان الورق</div>
     ${trays.map(t=>`<button class="mi tog ${tray===t[0]?'on':''}" data-tr="${t[0]}">${esc(t[1])}</button>`).join('')}
     <div class="frow"><label>عدد النسخ</label><input type="number" id="prCopies" min="1" max="99" value="1"></div>
+    <div class="hint" style="text-align:right">طريقة الإرسال (إن خرج المقاس خطأ جرّب طريقة أخرى)</div>
+    <div class="tools">${[['auto','تلقائي'],['pwg','PWG (الأدق)'],['pdf','PDF'],['jpeg','صورة JPEG']].map(m=>`<button class="tog ${(PR&&PR.method||'auto')===m[0]?'on':''}" data-me="${m[0]}">${m[1]}</button>`).join('')}</div>
+    <div class="hint" style="text-align:right">${esc(fmtSupport())}</div>
     <div class="row"><button class="primary" id="prGo">طباعة مباشرة</button><button id="prSys">عبر نظام أندرويد</button></div>`;
   const mount=b=>{
+    b.querySelectorAll('[data-me]').forEach(x=>x.onclick=()=>{if(!PR){toast('اختر الطابعة أولاً');return}PR.method=x.dataset.me;savePR();const c=b.querySelector('#prCopies').value;b.innerHTML=html();mount(b);b.querySelector('#prCopies').value=c});
     b.querySelectorAll('[data-tr]').forEach(x=>x.onclick=()=>{tray=x.dataset.tr;const c=b.querySelector('#prCopies').value;b.innerHTML=html();mount(b);b.querySelector('#prCopies').value=c});
     b.querySelector('#prPick').onclick=async()=>{closeSheet();await choosePrinter();$('#printBtn').onclick()};
     b.querySelector('#prGo').onclick=()=>{const c=+b.querySelector('#prCopies').value||1;closeSheet();doPrint('direct',tray,c)};
@@ -791,7 +797,8 @@ $('#printBtn').onclick=async()=>{
   openSheet(html(),mount);
 };
 async function doPrint(mode,tray,copies){
-  if(mode==='direct'){if(!HAS_ANDROID){toast('الطباعة المباشرة تعمل داخل التطبيق على الهاتف');return}if(!PR&&!await choosePrinter())return}
+  if(mode==='direct'){if(!HAS_ANDROID){toast('الطباعة المباشرة تعمل داخل التطبيق على الهاتف');return}if(!PR&&!await choosePrinter())return;
+    if(PR.v!==2){const r=await connectPrinter(PR.uri);if(!r.ok){toast(r.msg);return}}}   // تحديث معلومات الطابعة المحفوظة من نسخة قديمة
   busy(true,'جاري تجهيز الطباعة بالمقاس الحقيقي...');await sleep(40);
   let data,w,h;
   try{let c=renderPage(4200);({w,h}=pageWH());
@@ -801,9 +808,9 @@ async function doPrint(mode,tray,copies){
   if(mode==='system'){busy(false);if(HAS_ANDROID)Android.printImage(data,w,h,P.name);else{const a=document.createElement('a');a.href=data;a.download=P.name+'.jpg';a.click()}return}
   const src=pickSrc(tray==='rear'?SRC_REAR:SRC_MAIN);
   busy(true,'جاري الإرسال إلى '+PR.name+'...');
-  const o=await callDirect(()=>Android.directPrint(PR.uri,data,w,h,src,copies,P.name,JSON.stringify(PR.formats||[]),JSON.stringify(PR.scaling||[])));
+  const o=await callDirect(()=>Android.directPrint(PR.uri,data,w,h,src,copies,P.name,JSON.stringify(PR),PR.method||'auto'));
   busy(false);
-  if(o.ok){toast(o.msg)}
+  if(o.ok){toast(o.msg+(o.method?' ('+o.method+')':''))}
   else if(await confirmBox((o.msg||'فشلت الطباعة المباشرة')+'. هل تريد الطباعة عبر نظام أندرويد بدلاً منها؟','نعم',false)){Android.printImage(data,w,h,P.name)}
 }
 async function exportImage(){if(!P.elements.length){toast('لا يوجد محتوى');return}
@@ -881,8 +888,12 @@ function pdfPrintDialog(){let tray='main';
     <div class="frow"><label>الطابعة</label><div style="flex:1;font-weight:700">${PR?esc(PR.name):'لم تُحدد بعد'}</div><button id="prPick">${PR?'تغيير':'بحث'}</button></div>
     ${[['main','الدرج السفلي'],['rear','الدرج الخلفي']].map(t=>`<button class="mi tog ${tray===t[0]?'on':''}" data-tr="${t[0]}">${t[1]}</button>`).join('')}
     <div class="frow"><label>عدد النسخ</label><input type="number" id="prCopies" min="1" max="99" value="1"></div>
+    <div class="hint" style="text-align:right">طريقة الإرسال (إن خرج المقاس خطأ جرّب طريقة أخرى)</div>
+    <div class="tools">${[['auto','تلقائي'],['pwg','PWG (الأدق)'],['pdf','PDF'],['jpeg','صورة JPEG']].map(m=>`<button class="tog ${(PR&&PR.method||'auto')===m[0]?'on':''}" data-me="${m[0]}">${m[1]}</button>`).join('')}</div>
+    <div class="hint" style="text-align:right">${esc(fmtSupport())}</div>
     <div class="row"><button class="primary" id="prGo">طباعة مباشرة</button><button id="prSys">عبر نظام أندرويد</button></div>`;
   const mount=b=>{
+    b.querySelectorAll('[data-me]').forEach(x=>x.onclick=()=>{if(!PR){toast('اختر الطابعة أولاً');return}PR.method=x.dataset.me;savePR();const c=b.querySelector('#prCopies').value;b.innerHTML=html();mount(b);b.querySelector('#prCopies').value=c});
     b.querySelectorAll('[data-tr]').forEach(x=>x.onclick=()=>{tray=x.dataset.tr;const c=b.querySelector('#prCopies').value;b.innerHTML=html();mount(b);b.querySelector('#prCopies').value=c});
     b.querySelector('#prPick').onclick=async()=>{closeSheet();await choosePrinter();pdfPrintDialog()};
     b.querySelector('#prGo').onclick=()=>{const c=+b.querySelector('#prCopies').value||1;closeSheet();doPdfPrint('direct',tray,c)};

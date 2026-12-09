@@ -11,8 +11,8 @@ android {
         applicationId = "com.alshami.photoprint"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
     }
 
     signingConfigs {
@@ -47,4 +47,5 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.0")
     implementation("androidx.webkit:webkit:1.11.0")
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 }

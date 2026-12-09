@@ -23,6 +23,7 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 .chips{display:flex;gap:8px;overflow-x:auto;padding:8px 12px;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
 .chip{white-space:nowrap;border-radius:20px;padding:7px 14px;font-size:14px}
+.quick .chip{border-color:var(--acc2);color:var(--acc2);font-weight:700}
 .chip.on{background:var(--acc);color:#1a1200;border-color:var(--acc);font-weight:700}
 .chip small{opacity:.7;margin-inline-start:4px}
 .grid{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;padding:8px 12px 100px;align-content:start}
@@ -32,6 +33,11 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 .card .nm{font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .sub{font-size:12px;color:var(--mut);margin-top:2px}
 .card .more{position:absolute;top:6px;left:6px;background:rgba(0,0,0,.55);border:none;border-radius:50%;width:32px;height:32px;padding:0;font-size:18px}
+.card.picked{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc)}
+.card.picked::after{content:"✓";position:absolute;bottom:58px;left:8px;background:var(--acc);color:#1a1200;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+#selBar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:10px;padding-bottom:max(10px,env(safe-area-inset-bottom));display:none;gap:8px;z-index:20}
+#selBar.show{display:flex}
+#selBar button{flex:1;padding:11px 6px}
 .badge{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.6);border-radius:8px;font-size:11px;padding:2px 7px}
 .empty{grid-column:1/-1;text-align:center;color:var(--mut);padding:50px 20px;line-height:1.9}
 .fab{position:fixed;bottom:max(18px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);background:var(--acc);color:#1a1200;border:none;border-radius:30px;padding:14px 28px;font-weight:800;font-size:16px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
@@ -103,11 +109,13 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 <body>
 
 <section id="home" class="screen active">
-  <header class="bar"><h1>مطبعة الصور</h1><button id="pdfBtn" class="tag" style="color:var(--txt);font-weight:700">فتح PDF</button><button class="icon" id="aboutBtn" title="حول">&#9432;</button></header>
-  <div class="pad"><input id="search" placeholder="بحث في الأرشيف..."></div>
+  <header class="bar"><h1>مطبعة الصور</h1><button class="icon" id="aboutBtn" title="حول">&#9432;</button></header>
+  <div class="chips quick"><button class="chip" id="qPass">صورة رسمية</button><button class="chip" id="qCol">كولاج</button><button class="chip" id="qScan">مسح مستند</button><button class="chip" id="pdfBtn">فتح PDF</button></div>
+  <div class="pad" style="padding-top:2px"><input id="search" placeholder="بحث في الأرشيف..."></div>
   <div id="folders" class="chips"></div>
   <div id="projects" class="grid"></div>
   <button id="newBtn" class="fab">+ طباعة جديدة</button>
+  <div id="selBar"><button class="danger" id="sbDel">حذف</button><button id="sbMove">نقل</button><button id="sbAll">تحديد الكل</button><button id="sbNo">إلغاء</button></div>
 </section>
 
 <section id="paper" class="screen">
@@ -133,6 +141,12 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
   </header>
   <div id="stage"><canvas id="cv"></canvas></div>
   <div id="panel"></div>
+</section>
+
+<section id="scan" class="screen">
+  <header class="bar"><button class="icon" id="scBack">&#8250;</button><h1>مسح مستند</h1></header>
+  <div id="scStage" style="flex:1;position:relative;background:#0a0d12;touch-action:none"><canvas id="scCv" style="position:absolute;inset:0;width:100%;height:100%;touch-action:none"></canvas></div>
+  <div id="scPanel" class="foot"></div>
 </section>
 
 <div id="sheet" class="overlay"><div class="sheetBox"></div></div>
@@ -173,24 +187,22 @@ function confirmBox(msg,ok='نعم',danger=true){return new Promise(r=>{sheetRes
 function menu(title,items){return new Promise(r=>{sheetResolve=r;openSheet(`<h3>${esc(title)}</h3>`+items.map((it,i)=>`<button class="mi ${it.danger?'danger':''}" data-i="${i}">${esc(it.t)}</button>`).join(''),b=>{b.querySelectorAll('.mi').forEach(x=>x.onclick=()=>closeSheet(items[+x.dataset.i].k))})})}
 let toastT;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2300)}
 function busy(on,txt=''){$('#busy').classList.toggle('show',on);$('#busyTxt').textContent=txt}
-function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('active',s.id===id));if(id==='editor')requestAnimationFrame(resizeCanvas)}
+function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('active',s.id===id));if(id==='editor')requestAnimationFrame(resizeCanvas);if(id==='scan')requestAnimationFrame(drawScan)}
 
 /* ================= الأرشيف ================= */
 let curFolder='all',folders=[],projects=[];
 async function loadHome(){folders=(await dbAll('folders')).sort((a,b)=>a.created-b.created);projects=await dbAll('projects');renderHome()}
+function inFolder(p,id){return id==='all'||(id==='none'?!p.folderId||!folders.some(f=>f.id===p.folderId):p.folderId===id)}
 function folderName(id){const f=folders.find(f=>f.id===id);return f?f.name:'بدون مجلد'}
 function renderHome(){
-  const fEl=$('#folders');const cnt=id=>projects.filter(p=>id==='all'||(id==='none'?!p.folderId||!folders.some(f=>f.id===p.folderId):p.folderId===id)).length;
-  let h=`<button class="chip ${curFolder==='all'?'on':''}" data-f="all">الكل<small>${cnt('all')}</small></button>`;
-  for(const f of folders)h+=`<button class="chip ${curFolder===f.id?'on':''}" data-f="${f.id}">${esc(f.name)}<small>${cnt(f.id)}</small></button>`;
-  h+=`<button class="chip ${curFolder==='none'?'on':''}" data-f="none">بدون مجلد<small>${cnt('none')}</small></button>`;
-  if(folders.some(f=>f.id===curFolder))h+=`<button class="chip" id="fOpts">خيارات المجلد</button>`;
-  h+=`<button class="chip" id="fNew">+ مجلد جديد</button>`;
-  fEl.innerHTML=h;
-  fEl.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{curFolder=b.dataset.f;renderHome()});
-  $('#fNew').onclick=newFolder;const fo=$('#fOpts');if(fo)fo.onclick=folderOptions;
+  const fEl=$('#folders');const cnt=id=>projects.filter(p=>inFolder(p,id)).length;
+  const curName=curFolder==='all'?'كل الأعمال':curFolder==='none'?'بدون مجلد':folderName(curFolder);
+  fEl.innerHTML=`<button class="chip on" id="fSel" style="flex:1;text-align:right">${esc(curName)} <small>${cnt(curFolder)}</small> &#9662;</button><button class="chip" id="hMenu">إدارة</button>`;
+  $('#fSel').onclick=async()=>{const items=[{t:'كل الأعمال ('+cnt('all')+')',k:'all'},...folders.map(f=>({t:f.name+' ('+cnt(f.id)+')',k:f.id})),{t:'بدون مجلد ('+cnt('none')+')',k:'none'},{t:'+ مجلد جديد',k:'__new'}];
+    const k=await menu('اختر المجلد',items);if(k===null)return;if(k==='__new')return newFolder();curFolder=k;renderHome()};
+  $('#hMenu').onclick=homeManage;
   const q=$('#search').value.trim();
-  let list=projects.filter(p=>curFolder==='all'||(curFolder==='none'?!p.folderId||!folders.some(f=>f.id===p.folderId):p.folderId===curFolder));
+  let list=projects.filter(p=>inFolder(p,curFolder));
   if(q)list=list.filter(p=>p.name.includes(q));
   list.sort((a,b)=>b.updated-a.updated);
   const g=$('#projects');
@@ -200,10 +212,34 @@ function renderHome(){
     ${p.printed?`<span class="badge">طُبع ${p.printed}</span>`:''}
     <button class="more" data-m="${p.id}">&#8942;</button>
     <div class="meta"><div class="nm">${esc(p.name)}</div><div class="sub">${esc(paperLabel(p))} • ${fmtDate(p.updated)}</div>${curFolder==='all'&&p.folderId?`<div class="sub">${esc(folderName(p.folderId))}</div>`:''}</div></div>`).join('');
-  g.querySelectorAll('.card').forEach(c=>c.onclick=e=>{if(e.target.closest('.more'))return;openProject(c.dataset.id)});
+  g.querySelectorAll('.card').forEach(c=>{if(selMode&&selSet.has(c.dataset.id))c.classList.add('picked');
+    c.onclick=e=>{if(e.target.closest('.more'))return;if(selMode){const id=c.dataset.id;selSet.has(id)?selSet.delete(id):selSet.add(id);c.classList.toggle('picked');updSelBar();return}openProject(c.dataset.id)}});
   g.querySelectorAll('.more').forEach(b=>b.onclick=()=>projectOptions(b.dataset.m));
 }
 $('#search').oninput=renderHome;
+let selMode=false;const selSet=new Set();
+function updSelBar(){$('#sbDel').textContent='حذف ('+selSet.size+')';$('#sbMove').textContent='نقل ('+selSet.size+')'}
+function setSelMode(on){selMode=on;selSet.clear();$('#selBar').classList.toggle('show',on);$('#newBtn').style.display=on?'none':'';updSelBar();renderHome()}
+$('#sbNo').onclick=()=>setSelMode(false);
+$('#sbAll').onclick=()=>{const q=$('#search').value.trim();projects.filter(p=>inFolder(p,curFolder)&&(!q||p.name.includes(q))).forEach(p=>selSet.add(p.id));updSelBar();renderHome()};
+$('#sbDel').onclick=async()=>{if(!selSet.size){toast('لم تحدد أي عمل');return}
+  if(!await confirmBox('حذف '+selSet.size+' عمل نهائياً؟ لا يمكن التراجع.','حذف'))return;
+  for(const id of selSet){await dbDel('projects',id);await dbDel('assets',id)}toast('تم الحذف');await loadHome();setSelMode(false)};
+$('#sbMove').onclick=async()=>{if(!selSet.size){toast('لم تحدد أي عمل');return}const t=await pickFolder();if(t===undefined)return;
+  for(const id of selSet){const p=projects.find(x=>x.id===id);if(p){p.folderId=t;await dbPut('projects',p)}}toast('تم النقل');await loadHome();setSelMode(false)};
+async function homeManage(){const real=folders.some(f=>f.id===curFolder);const n=projects.filter(p=>inFolder(p,curFolder)).length;
+  const items=[{t:'تحديد أعمال للحذف أو النقل',k:'sel'}];
+  if(real)items.push({t:'إعادة تسمية المجلد أو حذفه',k:'fold'});
+  if(curFolder!=='all'&&n)items.push({t:'حذف كل أعمال هذا المجلد ('+n+')',k:'delf',danger:true});
+  items.push({t:'حذف الأرشيف كاملاً',k:'delall',danger:true});
+  const k=await menu('إدارة الأرشيف',items);
+  if(k==='sel')setSelMode(true);
+  if(k==='fold')folderOptions();
+  if(k==='delf'){if(!await confirmBox('حذف '+n+' عمل من هذا المجلد نهائياً؟','حذف'))return;
+    for(const p of projects.filter(p=>inFolder(p,curFolder))){await dbDel('projects',p.id);await dbDel('assets',p.id)}toast('تم الحذف');await loadHome()}
+  if(k==='delall'){if(!await confirmBox('حذف كل الأعمال وكل المجلدات ('+projects.length+' عمل)؟','متابعة'))return;
+    if(!await confirmBox('تأكيد أخير: سيُحذف الأرشيف كاملاً ولا يمكن استعادته.','حذف الكل'))return;
+    for(const st of ['projects','assets','folders'])await tx(st,'readwrite',s=>s.clear());curFolder='all';toast('تم حذف الأرشيف');await loadHome()}}
 async function newFolder(){const n=await ask('اسم المجلد الجديد','','إنشاء');if(!n)return;const f={id:uid(),name:n,created:Date.now()};await dbPut('folders',f);curFolder=f.id;await loadHome()}
 async function folderOptions(){const f=folders.find(x=>x.id===curFolder);if(!f)return;
   const k=await menu(f.name,[{t:'إعادة تسمية',k:'ren'},{t:'حذف المجلد',k:'del',danger:true}]);
@@ -289,10 +325,12 @@ async function leaveEditor(){crop=null;await saveNow(true,true);P=null;show('hom
 $('#edBack').onclick=leaveEditor;
 $('#edTitle').onclick=async()=>{const n=await ask('اسم العمل',P.name);if(n){P.name=n;updateHeader();changed()}};
 $('#edPaper').onclick=()=>openPaper('change');
-$('#edMenu').onclick=async()=>{const k=await menu('خيارات',[{t:'إضافة صورة',k:'img'},{t:'إضافة نص',k:'txt'},{t:'إضافة من ملف PDF',k:'pdf'},{t:'تغيير حجم الورقة',k:'paper'},{t:'حفظ كصورة في المعرض',k:'save'},{t:'نقل إلى مجلد',k:'move'},{t:'إعادة تسمية',k:'ren'}]);
+$('#edMenu').onclick=async()=>{const k=await menu('خيارات',[{t:'إضافة صورة',k:'img'},{t:'إضافة نص',k:'txt'},{t:'إضافة من ملف PDF',k:'pdf'},{t:'مسح مستند بالكاميرا',k:'scan'},{t:'ترتيب الصور بقالب كولاج',k:'col'},{t:'تغيير حجم الورقة',k:'paper'},{t:'حفظ كصورة في المعرض',k:'save'},{t:'نقل إلى مجلد',k:'move'},{t:'إعادة تسمية',k:'ren'}]);
   if(k==='img')$('#fileIn').click();
   if(k==='txt')addText();
   if(k==='pdf')openPdfPicker();
+  if(k==='scan')scanFlow('current');
+  if(k==='col')collageFlow(true);
   if(k==='paper')openPaper('change');
   if(k==='save')exportImage();
   if(k==='move'){const t=await pickFolder();if(t!==undefined){P.folderId=t;changed();toast('تم النقل')}}
@@ -313,7 +351,7 @@ function changed(redraw){if(redraw)draw();clearTimeout(saveT);saveT=setTimeout((
 async function saveNow(withThumb,cleanup){
   clearTimeout(saveT);if(!P)return;P.updated=Date.now();
   try{P.thumb=makeThumb()}catch(e){}
-  if(cleanup){const used=new Set(P.elements.filter(e=>e.type==='img').map(e=>e.asset));
+  if(cleanup){const used=new Set(P.elements.filter(e=>e.type==='img').flatMap(e=>[e.asset,e.origAsset,e.bgMask].filter(Boolean)));
     for(const k of Object.keys(assets))if(!used.has(k)){delete assets[k];assetsDirty=true}}
   const rec=Object.assign({},P);
   await dbPut('projects',rec);
@@ -580,6 +618,7 @@ function renderPanel(){
     if(panelMode==='rotate')return renderRotate(el);
     if(panelMode==='filters')return renderFilters(el);
     if(panelMode==='frame')return renderFrame(el);
+    if(panelMode==='bg')return renderBg(el);
     pn.innerHTML=imgTabs()+`<div class="frow"><label>العرض</label><input type="number" id="fW" step="0.1" min="0.3"><label>الارتفاع</label><input type="number" id="fH" step="0.1" min="0.3"><label>سم</label></div>
     <div class="tools">${btn('bAdj','ليلي / نهاري','night')}${btn('bFit','ملاءمة الورقة')}${btn('bFill','ملء الورقة')}${btn('bCenter','توسيط')}${btn('bRot','تدوير 90°')}${btn('bDup','نسخ')}${btn('bTile','تكرار على الورقة')}${btn('bUp','للأمام')}${btn('bDown','للخلف')}${btn('bDel','حذف','danger')}</div>`;
     bindTabs(el);syncFields();
@@ -623,15 +662,13 @@ function fitEl(el,cover){const {w,h}=pageWH();const r=el.w/el.h;el.rot=Math.abs(
   const bw=el.rot?h:w,bh=el.rot?w:h;let nw=bw,nh=nw/r;if(cover?nh<bh:nh>bh){nh=bh;nw=nh*r}el.w=nw;el.h=nh;el.x=w/2;el.y=h/2;changed(true);syncFields()}
 async function tileEl(el){
   const {w,h}=pageWH();const m=4,g=3;const rotated=Math.abs(Math.sin(el.rot||0))>0.7;const ew=rotated?el.h:el.w,eh=rotated?el.w:el.h;
-  const cols=Math.floor((w-2*m+g)/(ew+g)),rows=Math.floor((h-2*m+g)/(eh+g));
-  if(cols*rows<2){toast('المقاس كبير، صغّر الصورة أولاً (مثلاً صورة شخصية 3.5×4.5 سم)');return}
-  if(!await confirmBox(`ملء الورقة بـ ${cols*rows} نسخة بمقاس ${fmt(el.w/10)}×${fmt(el.h/10)} سم؟`,'نعم',false))return;
-  const tw=cols*ew+(cols-1)*g,th=rows*eh+(rows-1)*g;const x0=(w-tw)/2+ew/2,y0=(h-th)/2+eh/2;let first=true;
-  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){const t=first?el:Object.assign(JSON.parse(JSON.stringify(el)),{id:uid()});t.x=x0+c*(ew+g);t.y=y0+r*(eh+g);if(!first)P.elements.push(t);first=false}
-  toast('تمت إضافة '+(cols*rows)+' نسخة');changed(true);
+  const n=Math.floor((w-2*m+g)/(ew+g))*Math.floor((h-2*m+g)/(eh+g));
+  if(n<2){toast('المقاس كبير، صغّر الصورة أولاً (مثلاً صورة شخصية 3.5×4.5 سم)');return}
+  if(!await confirmBox(`ملء الورقة بـ ${n} نسخة بمقاس ${fmt(el.w/10)}×${fmt(el.h/10)} سم؟`,'نعم',false))return;
+  tileAuto(el,g,m);toast('تمت إضافة '+n+' نسخة');changed(true);
 }
 function rotDeg(el){let d=(el.rot||0)*180/Math.PI;d=((d+180)%360+360)%360-180;return Math.round(d*2)/2}
-function imgTabs(){const t=[['main','أساسي'],['crop','قص'],['rotate','تدوير وقلب'],['adjust','ضبط'],['filters','فلاتر'],['frame','إطار وشفافية']];
+function imgTabs(){const t=[['main','أساسي'],['crop','قص'],['rotate','تدوير وقلب'],['adjust','ضبط'],['bg','الخلفية'],['filters','فلاتر'],['frame','إطار وشفافية']];
   return `<div class="tabs">${t.map(([k,l])=>`<button data-t="${k}" class="${panelMode===k?'on':''}">${l}</button>`).join('')}</div>`}
 function bindTabs(el){$('#panel').querySelectorAll('.tabs [data-t]').forEach(b=>b.onclick=()=>{if(b.dataset.t==='crop'){startCrop(el);return}panelMode=b.dataset.t;renderPanel()})}
 function renderRotate(el){const pn=$('#panel');const d=rotDeg(el);
@@ -787,9 +824,11 @@ $('#aboutBtn').onclick=()=>{openSheet(`<h3>مطبعة الصور</h3><div class=
 window.onAndroidBack=()=>{
   if($('#sheet').classList.contains('show')){closeSheet(null);return true}
   if($('#busy').classList.contains('show'))return true;
+  if(selMode){setSelMode(false);return true}
   const act=document.querySelector('.screen.active').id;
   if(act==='editor'){if(crop){cancelCrop();return true}if(panelMode!=='main'){panelMode='main';renderPanel();return true}if(sel){sel=null;renderPanel();draw();return true}leaveEditor();return true}
   if(act==='paper'){$('#paperBack').onclick();return true}
+  if(act==='scan'){$('#scBack').onclick();return true}
   return false};
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&P)saveNow(false)});
 new ResizeObserver(()=>{if(P&&document.querySelector('#editor.active'))resizeCanvas()}).observe($('#stage'));
@@ -859,6 +898,186 @@ async function doPdfPrint(mode,tray,copies){
   if(o.ok)toast(o.msg);
   else if(await confirmBox((o.msg||'فشلت الطباعة المباشرة')+'. هل تريد الطباعة عبر نظام أندرويد؟','نعم',false))Android.printPdf(PDF.id,PDF.name)}
 $('#pdfBtn').onclick=openPdfPicker;
+/* ===== أدوات مشتركة ===== */
+function pickFiles(opt={}){return new Promise(res=>{const i=document.createElement('input');i.type='file';i.accept='image/*';if(opt.multiple)i.multiple=true;
+  if(opt.capture)i.setAttribute('capture','environment');i.style.display='none';document.body.appendChild(i);
+  i.onchange=()=>{const f=[...i.files];i.remove();res(f)};i.click()})}
+function canvasOf(img,max){const W=img.naturalWidth||img.width,H=img.naturalHeight||img.height;const k=max?Math.min(1,max/Math.max(W,H)):1;
+  const c=document.createElement('canvas');c.width=Math.max(1,Math.round(W*k));c.height=Math.max(1,Math.round(H*k));c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c}
+function tileAuto(el,g=3,m=4){
+  P.elements=P.elements.filter(e=>e===el||e.type!=='img'||e.asset!==el.asset);   // نحذف النسخ القديمة قبل إعادة التكرار
+  const {w,h}=pageWH();const rotated=Math.abs(Math.sin(el.rot||0))>0.7;const ew=rotated?el.h:el.w,eh=rotated?el.w:el.h;
+  const cols=Math.max(1,Math.floor((w-2*m+g)/(ew+g))),rows=Math.max(1,Math.floor((h-2*m+g)/(eh+g)));
+  const tw=cols*ew+(cols-1)*g,th=rows*eh+(rows-1)*g;const x0=(w-tw)/2+ew/2,y0=(h-th)/2+eh/2;let first=true;
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){const t=first?el:Object.assign(JSON.parse(JSON.stringify(el)),{id:uid()});t.x=x0+c*(ew+g);t.y=y0+r*(eh+g);if(!first)P.elements.push(t);first=false}
+  return cols*rows}
+
+/* ===== الصور الرسمية ===== */
+const IDP=[{n:'جواز سفر / فيزا 3.5×4.5 سم',w:35,h:45,head:.72},{n:'صورة شخصية 4×6 سم',w:40,h:60,head:.6},{n:'صورة شخصية 3×4 سم',w:30,h:40,head:.7},
+  {n:'صورة 2.5×3.5 سم',w:25,h:35,head:.7},{n:'فيزا أمريكية 5×5 سم',w:51,h:51,head:.6}];
+async function faceCrop(el,pp){const img=imgCache.get(el.asset);const W=img.naturalWidth,H=img.naturalHeight;let f=null;
+  if(HAS_ANDROID){const r=await callDirect(()=>Android.detectFace(canvasOf(img,900).toDataURL('image/jpeg',.9)),25000);if(r.ok)f=r}
+  const ar=pp.w/pp.h;let cw,ch,cx,cy;
+  if(f){const ex=f.x*W,ey=f.y*H,d=f.d*W;const headH=d*3.4;ch=headH/pp.head;cw=ch*ar;cy=ey-.47*headH-(1-pp.head)*.42*ch;cx=ex-cw/2}
+  else{if(W/H>ar){ch=H;cw=H*ar}else{cw=W;ch=W/ar}cx=(W-cw)/2;cy=(H-ch)/2}
+  if(cw>W){const s=W/cw;cw*=s;ch*=s}if(ch>H){const s=H/ch;cw*=s;ch*=s}
+  cx=Math.min(Math.max(0,cx),W-cw);cy=Math.min(Math.max(0,cy),H-ch);
+  el.crop={x:cx/W,y:cy/H,w:cw/W,h:ch/H};return !!f}
+async function passportFlow(){
+  const k=await menu('نوع الصورة الرسمية',IDP.map((p,i)=>({t:p.n,k:String(i)})));if(k===null)return;const pp=IDP[+k];
+  const sh=await menu('الورقة التي ستطبع عليها',[{t:'ورقة صور 10×15',k:'10'},{t:'ورقة A4',k:'a4'}]);if(!sh)return;
+  const bg=HAS_ANDROID?await menu('لون الخلفية',[{t:'بدون تغيير',k:'none'},...BG_COLORS.map(c=>({t:c[1],k:c[0]}))]):'none';if(!bg)return;
+  const files=await pickFiles();if(!files.length)return;
+  await newProject(sh==='a4'?{n:'A4',w:210,h:297}:{n:'صورة 10×15',w:101.6,h:152.4},false);
+  P.name='صورة رسمية '+fmt(pp.w/10)+'×'+fmt(pp.h/10);updateHeader();
+  busy(true,'جاري تجهيز الصورة...');
+  try{await addImageFile(files[0],0)}catch(e){busy(false);toast('تعذر فتح الصورة');return}
+  const el=P.elements[P.elements.length-1];
+  if(bg!=='none'){$('#busyTxt').textContent='جاري تبديل الخلفية...';await removeBg(el,bg)}
+  $('#busyTxt').textContent='جاري تحديد الوجه...';const found=await faceCrop(el,pp);
+  el.w=pp.w;el.h=pp.h;el.rot=0;const n=tileAuto(el,2.5);
+  busy(false);sel=el.id;panelMode='main';renderPanel();changed(true);
+  toast(found?`تم: ${n} صورة. لتعديل القص: اضغط صورة ثم "قص" ثم "تكرار على الورقة"`:'لم يُعثر على الوجه: عدّل القص يدوياً ثم اضغط "تكرار على الورقة"')}
+
+/* ===== إزالة الخلفية ===== */
+const BG_COLORS=[['#ffffff','أبيض'],['#dbe9f6','أزرق فاتح'],['#4a86c5','أزرق'],['#e5e7eb','رمادي فاتح'],['#c62828','أحمر']];
+async function removeBg(el,color){
+  if(!HAS_ANDROID){toast('إزالة الخلفية تعمل داخل التطبيق على الهاتف');return false}
+  const orig=el.origAsset||el.asset;const img=imgCache.get(orig)||loadAsset(orig);if(!img.complete)await new Promise(r=>img.onload=r);
+  let maskKey=el.bgMask;
+  if(!maskKey||!assets[maskKey]){
+    const r=await callDirect(()=>Android.segment(canvasOf(img,1280).toDataURL('image/jpeg',.92)),90000);if(!r.ok){toast(r.msg||'تعذر فصل الخلفية');return false}
+    const m=await loadImg(r.url);maskKey=uid();assets[maskKey]=canvasOf(m).toDataURL('image/png');assetsDirty=true}
+  const mimg=await loadImg(assets[maskKey]);const W=img.naturalWidth,H=img.naturalHeight;
+  const fg=document.createElement('canvas');fg.width=W;fg.height=H;const fx=fg.getContext('2d');fx.drawImage(img,0,0);
+  fx.globalCompositeOperation='destination-in';fx.filter=`blur(${Math.max(1,Math.round(W/700))}px)`;fx.drawImage(mimg,0,0,W,H);fx.filter='none';
+  const out=document.createElement('canvas');out.width=W;out.height=H;const ox=out.getContext('2d');ox.fillStyle=color;ox.fillRect(0,0,W,H);ox.drawImage(fg,0,0);
+  const key=uid();assets[key]=out.toDataURL('image/jpeg',.94);assetsDirty=true;imgCache.set(key,await loadImg(assets[key]));
+  const old=el.asset;
+  for(const e of P.elements)if(e.type==='img'&&(e===el||e.asset===old)){e.asset=key;e.origAsset=orig;e.bgMask=maskKey;e.bgColor=color}
+  return true}
+function restoreBg(el){if(!el.origAsset)return;const cur=el.asset,o=el.origAsset;
+  for(const e of P.elements)if(e.type==='img'&&e.asset===cur){e.asset=o;delete e.origAsset;delete e.bgColor}}
+function renderBg(el){const pn=$('#panel');
+  pn.innerHTML=imgTabs()+`<div class="hint" style="text-align:right">تعمل على صور الأشخاص: يُفصل الشخص وتُبدّل الخلفية باللون المختار</div>
+  <div class="swatches" style="margin:8px 0">${BG_COLORS.map(c=>`<button class="sw ${el.bgColor===c[0]?'on':''}" data-c="${c[0]}" title="${c[1]}" style="background:${c[0]};width:40px;height:40px"></button>`).join('')}
+  <input type="color" id="bgC" value="${el.bgColor||'#ffffff'}" style="width:50px;height:40px;padding:2px"></div>
+  <div class="tools">${btn('bgRestore','استعادة الخلفية الأصلية')}</div>`;
+  bindTabs(el);
+  const apply=async c=>{busy(true,'جاري تبديل الخلفية...');const ok=await removeBg(el,c);busy(false);if(ok){renderPanel();changed(true)}};
+  pn.querySelectorAll('.sw').forEach(b=>b.onclick=()=>apply(b.dataset.c));
+  $('#bgC').onchange=e=>apply(e.target.value);
+  $('#bgRestore').onclick=()=>{restoreBg(el);renderPanel();changed(true)}}
+
+/* ===== الكولاج ===== */
+function grid(c,r){const a=[];for(let y=0;y<r;y++)for(let x=0;x<c;x++)a.push([x/c,y/r,1/c,1/r]);return a}
+const COLLAGES=[{n:'صورتان فوق بعض',c:[[0,0,1,.5],[0,.5,1,.5]]},{n:'صورتان جنباً إلى جنب',c:[[0,0,.5,1],[.5,0,.5,1]]},
+  {n:'3 صور: كبيرة في الأعلى',c:[[0,0,1,.55],[0,.55,.5,.45],[.5,.55,.5,.45]]},{n:'3 صور: كبيرة على الجانب',c:[[0,0,.6,1],[.6,0,.4,.5],[.6,.5,.4,.5]]},
+  {n:'4 صور',c:grid(2,2)},{n:'6 صور',c:grid(2,3)},{n:'9 صور',c:grid(3,3)}];
+function applyCollage(L,gap=3,m=5){const {w,h}=pageWH();const imgs=P.elements.filter(e=>e.type==='img');
+  L.c.forEach((c,i)=>{const el=imgs[i];if(!el)return;const img=imgCache.get(el.asset);if(!img||!img.naturalWidth)return;
+    const X=m+c[0]*(w-2*m)+gap/2,Y=m+c[1]*(h-2*m)+gap/2,CW=c[2]*(w-2*m)-gap,CH=c[3]*(h-2*m)-gap;
+    const ia=img.naturalWidth/img.naturalHeight,ca=CW/CH;const cr={x:0,y:0,w:1,h:1};
+    if(ia>ca){cr.w=ca/ia;cr.x=(1-cr.w)/2}else{cr.h=ia/ca;cr.y=(1-cr.h)/2}
+    Object.assign(el,{crop:cr,w:CW,h:CH,x:X+CW/2,y:Y+CH/2,rot:0,flip:false,flipV:false})});
+  if(imgs.length>L.c.length)toast(`القالب يتسع لـ ${L.c.length} صور، والباقي بقي كما هو`);
+  else if(imgs.length<L.c.length)toast(`أضف ${L.c.length-imgs.length} صورة أخرى ثم أعد تطبيق القالب`)}
+async function collageFlow(inEd){
+  const k=await menu('اختر قالب الكولاج',COLLAGES.map((c,i)=>({t:c.n,k:String(i)})));if(k===null)return;const L=COLLAGES[+k];
+  if(inEd){let files=[];if(!P.elements.some(e=>e.type==='img'))files=await pickFiles({multiple:true});
+    for(let i=0;i<files.length;i++)await addImageFile(files[i],i);applyCollage(L);sel=null;renderPanel();changed(true);return}
+  const pk=await menu('الورقة',[{t:'A4 عمودي',k:'a4p'},{t:'A4 أفقي',k:'a4l'},{t:'صورة 10×15 عمودي',k:'10p'},{t:'صورة 10×15 أفقي',k:'10l'},{t:'صورة 13×18 عمودي',k:'13p'},{t:'صورة 20×25 عمودي',k:'20p'}]);if(!pk)return;
+  const files=await pickFiles({multiple:true});if(!files.length)return;
+  const paper={a4:{n:'A4',w:210,h:297},'10':{n:'صورة 10×15',w:101.6,h:152.4},'13':{n:'صورة 13×18',w:127,h:177.8},'20':{n:'صورة 20×25',w:203.2,h:254}}[pk.slice(0,-1)];
+  await newProject(paper,pk.endsWith('l'));P.name='كولاج '+L.n;updateHeader();busy(true,'جاري ترتيب الصور...');
+  for(let i=0;i<files.length;i++){try{await addImageFile(files[i],i)}catch(e){}}
+  applyCollage(L);busy(false);sel=null;renderPanel();changed(true)}
+
+/* ===== مسح المستندات ===== */
+let SC=null;const scCv=$('#scCv');let scView={s:1,ox:0,oy:0},scDrag=-1;
+async function scanFlow(target){
+  const how=await menu('مسح مستند',[{t:'التقاط بالكاميرا',k:'cam'},{t:'اختيار صورة من المعرض',k:'gal'}]);if(!how)return;
+  const files=await pickFiles({capture:how==='cam'});if(!files.length)return;
+  busy(true,'جاري تحليل الصورة...');let img;try{img=await loadImg(await readFile(files[0]))}catch(e){busy(false);toast('تعذر فتح الصورة');return}
+  const src=canvasOf(img,3000);SC={src,target,step:'corners',filter:'enh',out:null,q:null};
+  SC.q=detectDoc(src)||fullQuad(src);busy(false);show('scan');renderScanPanel();requestAnimationFrame(drawScan);
+  if(!SC.auto)toast('لم تُكتشف حواف الورقة تلقائياً، اسحب الزوايا يدوياً')}
+function fullQuad(c){const m=Math.round(Math.min(c.width,c.height)*.03);return [{x:m,y:m},{x:c.width-m,y:m},{x:c.width-m,y:c.height-m},{x:m,y:c.height-m}]}
+function detectDoc(src){SC&&(SC.auto=false);const k=Math.min(1,420/Math.max(src.width,src.height));const w=Math.round(src.width*k),h=Math.round(src.height*k);
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});x.filter='blur(2px)';x.drawImage(src,0,0,w,h);
+  const d=x.getImageData(0,0,w,h).data;const g=new Uint8Array(w*h),hist=new Uint32Array(256);
+  for(let i=0;i<w*h;i++){const v=(d[i*4]*.299+d[i*4+1]*.587+d[i*4+2]*.114)|0;g[i]=v;hist[v]++}
+  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];let sB=0,wB=0,best=0,t=128;const N=w*h;   // عتبة Otsu
+  for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=N-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF;const v=wB*wF*(mB-mF)*(mB-mF);if(v>best){best=v;t=i}}
+  const lab=new Int32Array(N).fill(-1);let bestC=null;const st=new Int32Array(N);
+  for(let s=0;s<N;s++){if(g[s]<=t||lab[s]!==-1)continue;let top=0,n=0,a=1e9,b=-1e9,cc=1e9,dd=-1e9,P1,P2,P3,P4;st[top++]=s;lab[s]=s;
+    while(top){const p=st[--top];n++;const px=p%w,py=(p/w)|0;
+      if(px+py<a){a=px+py;P1=[px,py]}if(px+py>b){b=px+py;P3=[px,py]}if(px-py>dd){dd=px-py;P2=[px,py]}if(px-py<cc){cc=px-py;P4=[px,py]}
+      for(const q of [p-1,p+1,p-w,p+w]){if(q<0||q>=N)continue;if((q===p-1&&px===0)||(q===p+1&&px===w-1))continue;if(g[q]>t&&lab[q]===-1){lab[q]=s;st[top++]=q}}}
+    if(!bestC||n>bestC.n)bestC={n,P1,P2,P3,P4}}
+  if(!bestC||bestC.n<N*.12||bestC.n>N*.97)return null;
+  if(SC)SC.auto=true;return [bestC.P1,bestC.P2,bestC.P3,bestC.P4].map(p=>({x:p[0]/k,y:p[1]/k}))}
+function drawScan(){if(!SC)return;const st=$('#scStage');const W=st.clientWidth,H=st.clientHeight,dpr=devicePixelRatio||1;
+  scCv.width=W*dpr;scCv.height=H*dpr;const x=scCv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,W,H);
+  const img=SC.step==='filter'?SC.out:SC.src;const m=24;const s=Math.min((W-2*m)/img.width,(H-2*m)/img.height);scView={s,ox:(W-img.width*s)/2,oy:(H-img.height*s)/2};
+  x.drawImage(img,scView.ox,scView.oy,img.width*s,img.height*s);if(SC.step==='filter')return;
+  const p=SC.q.map(q=>({x:scView.ox+q.x*s,y:scView.oy+q.y*s}));
+  x.fillStyle='rgba(245,165,36,.18)';x.strokeStyle='#f5a524';x.lineWidth=2.5;x.beginPath();p.forEach((q,i)=>i?x.lineTo(q.x,q.y):x.moveTo(q.x,q.y));x.closePath();x.fill();x.stroke();
+  p.forEach((q,i)=>{x.beginPath();x.arc(q.x,q.y,15,0,Math.PI*2);x.fillStyle=i===scDrag?'#2dd4bf':'rgba(245,165,36,.9)';x.fill();x.lineWidth=2;x.strokeStyle='#fff';x.stroke()})}
+scCv.addEventListener('pointerdown',e=>{if(!SC||SC.step!=='corners')return;const r=scCv.getBoundingClientRect();const px=e.clientX-r.left,py=e.clientY-r.top;
+  let bi=-1,bd=45;SC.q.forEach((q,i)=>{const d=Math.hypot(scView.ox+q.x*scView.s-px,scView.oy+q.y*scView.s-py);if(d<bd){bd=d;bi=i}});
+  scDrag=bi;if(bi>=0)scCv.setPointerCapture(e.pointerId);drawScan()});
+scCv.addEventListener('pointermove',e=>{if(scDrag<0)return;const r=scCv.getBoundingClientRect();
+  SC.q[scDrag]={x:Math.min(SC.src.width,Math.max(0,(e.clientX-r.left-scView.ox)/scView.s)),y:Math.min(SC.src.height,Math.max(0,(e.clientY-r.top-scView.oy)/scView.s))};drawScan()});
+const scUp=()=>{scDrag=-1;drawScan()};scCv.addEventListener('pointerup',scUp);scCv.addEventListener('pointercancel',scUp);
+new ResizeObserver(()=>{if(SC&&document.querySelector('#scan.active'))drawScan()}).observe($('#scStage'));
+function homography(dst,src){const A=[],B=[];for(let i=0;i<4;i++){const {x,y}=dst[i],{x:u,y:v}=src[i];A.push([x,y,1,0,0,0,-u*x,-u*y]);B.push(u);A.push([0,0,0,x,y,1,-v*x,-v*y]);B.push(v)}
+  for(let c=0;c<8;c++){let p=c;for(let r=c+1;r<8;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;[A[c],A[p]]=[A[p],A[c]];[B[c],B[p]]=[B[p],B[c]];
+    for(let r=0;r<8;r++){if(r===c)continue;const f=A[r][c]/A[c][c];for(let k=c;k<8;k++)A[r][k]-=f*A[c][k];B[r]-=f*B[c]}}
+  return B.map((b,i)=>b/A[i][i])}
+function warp(){const q=SC.q,L=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);let ow=(L(q[0],q[1])+L(q[3],q[2]))/2,oh=(L(q[0],q[3])+L(q[1],q[2]))/2;
+  const k=Math.min(2400/Math.max(ow,oh),1.6);ow=Math.round(ow*k);oh=Math.round(oh*k);
+  const h=homography([{x:0,y:0},{x:ow,y:0},{x:ow,y:oh},{x:0,y:oh}],q);const S=SC.src,sw=S.width,sh=S.height;
+  const sd=S.getContext('2d',{willReadFrequently:true}).getImageData(0,0,sw,sh).data;const out=document.createElement('canvas');out.width=ow;out.height=oh;
+  const ox=out.getContext('2d');const od=ox.createImageData(ow,oh),o=od.data;
+  for(let y=0;y<oh;y++)for(let x=0;x<ow;x++){const z=h[6]*x+h[7]*y+1;let u=(h[0]*x+h[1]*y+h[2])/z,v=(h[3]*x+h[4]*y+h[5])/z;
+    u=Math.min(sw-1.001,Math.max(0,u));v=Math.min(sh-1.001,Math.max(0,v));const x0=u|0,y0=v|0,fx=u-x0,fy=v-y0,i=(y*ow+x)*4,a=(y0*sw+x0)*4,b=a+4,c=a+sw*4,d=c+4;
+    for(let ch=0;ch<3;ch++)o[i+ch]=(sd[a+ch]*(1-fx)+sd[b+ch]*fx)*(1-fy)+(sd[c+ch]*(1-fx)+sd[d+ch]*fx)*fy;o[i+3]=255}
+  ox.putImageData(od,0,0);return out}
+function scanFilter(base,mode){const w=base.width,h=base.height;const out=document.createElement('canvas');out.width=w;out.height=h;const x=out.getContext('2d');x.drawImage(base,0,0);
+  if(mode==='orig')return out;
+  const sm=document.createElement('canvas');sm.width=Math.max(1,w>>5);sm.height=Math.max(1,h>>5);const sx=sm.getContext('2d');sx.filter='blur(2px)';sx.drawImage(base,0,0,sm.width,sm.height);
+  const bg=document.createElement('canvas');bg.width=w;bg.height=h;const bx=bg.getContext('2d');bx.imageSmoothingQuality='high';bx.drawImage(sm,0,0,w,h);
+  const d=x.getImageData(0,0,w,h),p=d.data,b=bx.getImageData(0,0,w,h).data;   // تسوية الإضاءة: قسمة الصورة على خلفيتها
+  for(let i=0;i<p.length;i+=4){let r=Math.min(255,p[i]/Math.max(1,b[i])*245),g=Math.min(255,p[i+1]/Math.max(1,b[i+1])*245),bb=Math.min(255,p[i+2]/Math.max(1,b[i+2])*245);
+    if(mode!=='enh'){let y=.299*r+.587*g+.114*bb;if(mode==='bw')y=y>205?255:y<120?0:(y-120)/85*255;r=g=bb=y}
+    else{r=(r-128)*1.12+128;g=(g-128)*1.12+128;bb=(bb-128)*1.12+128}
+    p[i]=r;p[i+1]=g;p[i+2]=bb}
+  x.putImageData(d,0,0);return out}
+function renderScanPanel(){const pn=$('#scPanel');
+  if(SC.step==='corners'){pn.innerHTML=`<div class="hint">اسحب النقاط الأربع إلى زوايا الورقة</div>
+    <div class="tools">${btn('scAuto','كشف تلقائي')}${btn('scFull','كامل الصورة')}${btn('scRot','تدوير 90°')}</div>
+    <button class="primary wide" id="scNext" style="margin-top:6px">متابعة</button>`;
+    $('#scAuto').onclick=()=>{const q=detectDoc(SC.src);if(q){SC.q=q;drawScan()}else toast('لم تُكتشف الحواف، اسحب الزوايا يدوياً')};
+    $('#scFull').onclick=()=>{SC.q=fullQuad(SC.src);drawScan()};
+    $('#scRot').onclick=()=>{const s=SC.src,c=document.createElement('canvas');c.width=s.height;c.height=s.width;const x=c.getContext('2d');x.translate(c.width,0);x.rotate(Math.PI/2);x.drawImage(s,0,0);
+      SC.q=SC.q.map(p=>({x:s.height-p.y,y:p.x}));SC.q=[SC.q[3],SC.q[0],SC.q[1],SC.q[2]];SC.src=c;drawScan()};
+    $('#scNext').onclick=async()=>{busy(true,'جاري تقويم الورقة...');await sleep(30);SC.warped=warp();SC.out=scanFilter(SC.warped,SC.filter);SC.step='filter';busy(false);renderScanPanel();drawScan()};return}
+  const F=[['enh','ألوان محسّنة'],['bw','أبيض وأسود'],['gray','رمادي'],['orig','الأصلي']];
+  pn.innerHTML=`<div class="tools">${F.map(f=>btn('f_'+f[0],f[1],'tog'+(SC.filter===f[0]?' on':''))).join('')}</div>
+    <div class="big2">${btn('scSave',SC.target==='current'?'إضافة إلى الورقة':'حفظ وفتح في المحرر','primary')}${btn('scBackC','تعديل الزوايا')}</div>`;
+  F.forEach(f=>$('#f_'+f[0]).onclick=async()=>{busy(true,'جاري التطبيق...');await sleep(20);SC.filter=f[0];SC.out=scanFilter(SC.warped,f[0]);busy(false);renderScanPanel();drawScan()});
+  $('#scBackC').onclick=()=>{SC.step='corners';renderScanPanel();drawScan()};
+  $('#scSave').onclick=scanSave}
+async function scanSave(){busy(true,'جاري الحفظ...');const o=SC.out;
+  const file=new File([await new Promise(r=>o.toBlob(r,'image/jpeg',.92))],'scan.jpg',{type:'image/jpeg'});
+  if(SC.target!=='current'||!P){const land=o.width>o.height;await newProject({n:'A4',w:210,h:297},land);P.name='مستند ممسوح '+new Date().toLocaleTimeString('ar-SY',{hour:'2-digit',minute:'2-digit'});updateHeader()}
+  const {w,h}=pageWH();const k=Math.min(w/o.width,h/o.height);
+  try{await addImageFile(file,0,{w:o.width*k,h:o.height*k})}catch(e){}
+  SC=null;busy(false);show('editor');sel=null;renderPanel();changed(true)}
+$('#scBack').onclick=()=>{if(SC&&SC.step==='filter'){SC.step='corners';renderScanPanel();drawScan();return}const t=SC&&SC.target;SC=null;show(t==='current'&&P?'editor':'home')};
+$('#qPass').onclick=passportFlow;$('#qCol').onclick=()=>collageFlow(false);$('#qScan').onclick=()=>scanFlow('new');
+
 
 openDB().then(loadHome).then(()=>{if(HAS_ANDROID&&Android.appReady)Android.appReady()}).catch(e=>toast('خطأ في التخزين: '+e));
 </script>

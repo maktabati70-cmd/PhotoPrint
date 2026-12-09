@@ -9,6 +9,13 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
+import android.graphics.PointF
+import android.media.FaceDetector
+import androidx.core.content.FileProvider
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.segmentation.Segmentation
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import org.json.JSONArray
@@ -42,6 +49,14 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var web: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+
+    private var camUri: Uri? = null
+    private val takePhoto =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+            val u = camUri
+            fileCallback?.onReceiveValue(if (ok && u != null) arrayOf(u) else null)
+            fileCallback = null
+        }
 
     private val pickImages =
         registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
@@ -104,7 +119,12 @@ class MainActivity : ComponentActivity() {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
                 return try {
-                    pickImages.launch("image/*")
+                    if (params?.isCaptureEnabled == true) {
+                        val dir = File(cacheDir, "camera").apply { mkdirs() }
+                        val f = File(dir, "cam_${System.currentTimeMillis()}.jpg")
+                        camUri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", f)
+                        takePhoto.launch(camUri)
+                    } else pickImages.launch("image/*")
                     true
                 } catch (e: Exception) {
                     fileCallback = null
@@ -391,6 +411,59 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun saveImage(dataUrl: String, name: String): Boolean =
             try { saveToGallery(decodeDataUrl(dataUrl), name) } catch (e: Exception) { false }
+
+        /** كشف الوجه بأداة أندرويد المدمجة (بدون إنترنت) */
+        @JavascriptInterface
+        fun detectFace(dataUrl: String) {
+            Thread {
+                val res = JSONObject()
+                try {
+                    val bytes = decodeDataUrl(dataUrl)
+                    val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    val w = src.width - (src.width % 2)
+                    val b = Bitmap.createBitmap(w, src.height, Bitmap.Config.RGB_565)
+                    android.graphics.Canvas(b).drawBitmap(src, 0f, 0f, null)
+                    val faces = arrayOfNulls<FaceDetector.Face>(5)
+                    val n = FaceDetector(w, b.height, 5).findFaces(b, faces)
+                    val best = faces.take(n).filterNotNull().filter { it.confidence() >= 0.3f }.maxByOrNull { it.eyesDistance() }
+                    if (best != null) {
+                        val p = PointF(); best.getMidPoint(p)
+                        res.put("ok", true).put("x", p.x / w).put("y", p.y / b.height).put("d", best.eyesDistance() / w)
+                    } else res.put("ok", false).put("msg", "لم يُعثر على وجه واضح")
+                    b.recycle(); src.recycle()
+                } catch (e: Exception) { res.put("ok", false).put("msg", "تعذر تحليل الصورة") }
+                sendJs(res.put("type", "face"))
+            }.start()
+        }
+
+        /** فصل الشخص عن الخلفية بنموذج ML Kit المضمن */
+        @JavascriptInterface
+        fun segment(dataUrl: String) {
+            Thread {
+                val res = JSONObject()
+                try {
+                    val bytes = decodeDataUrl(dataUrl)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    val seg = Segmentation.getClient(
+                        SelfieSegmenterOptions.Builder().setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build()
+                    )
+                    val mask = Tasks.await(seg.process(InputImage.fromBitmap(bmp, 0)))
+                    val mw = mask.width; val mh = mask.height
+                    val buf = mask.buffer; buf.rewind()
+                    val px = IntArray(mw * mh)
+                    for (i in 0 until mw * mh) {
+                        val a = (buf.float.coerceIn(0f, 1f) * 255).toInt()
+                        px[i] = (a shl 24) or 0xFFFFFF
+                    }
+                    val out = Bitmap.createBitmap(px, mw, mh, Bitmap.Config.ARGB_8888)
+                    val f = File(sharedDir, "mask_${System.currentTimeMillis()}.png")
+                    FileOutputStream(f).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    out.recycle(); bmp.recycle(); seg.close()
+                    res.put("ok", true).put("url", "https://appassets.androidplatform.net/shared/${f.name}")
+                } catch (e: Exception) { res.put("ok", false).put("msg", "تعذر فصل الخلفية: " + (e.message ?: "")) }
+                sendJs(res.put("type", "mask"))
+            }.start()
+        }
 
         @JavascriptInterface
         fun appReady() {

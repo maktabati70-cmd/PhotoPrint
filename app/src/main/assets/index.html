@@ -618,7 +618,6 @@ function renderPanel(){
     if(panelMode==='rotate')return renderRotate(el);
     if(panelMode==='filters')return renderFilters(el);
     if(panelMode==='frame')return renderFrame(el);
-    if(panelMode==='bg')return renderBg(el);
     pn.innerHTML=imgTabs()+`<div class="frow"><label>العرض</label><input type="number" id="fW" step="0.1" min="0.3"><label>الارتفاع</label><input type="number" id="fH" step="0.1" min="0.3"><label>سم</label></div>
     <div class="tools">${btn('bAdj','ليلي / نهاري','night')}${btn('bFit','ملاءمة الورقة')}${btn('bFill','ملء الورقة')}${btn('bCenter','توسيط')}${btn('bRot','تدوير 90°')}${btn('bDup','نسخ')}${btn('bTile','تكرار على الورقة')}${btn('bUp','للأمام')}${btn('bDown','للخلف')}${btn('bDel','حذف','danger')}</div>`;
     bindTabs(el);syncFields();
@@ -668,7 +667,7 @@ async function tileEl(el){
   tileAuto(el,g,m);toast('تمت إضافة '+n+' نسخة');changed(true);
 }
 function rotDeg(el){let d=(el.rot||0)*180/Math.PI;d=((d+180)%360+360)%360-180;return Math.round(d*2)/2}
-function imgTabs(){const t=[['main','أساسي'],['crop','قص'],['rotate','تدوير وقلب'],['adjust','ضبط'],['bg','الخلفية'],['filters','فلاتر'],['frame','إطار وشفافية']];
+function imgTabs(){const t=[['main','أساسي'],['crop','قص'],['rotate','تدوير وقلب'],['adjust','ضبط'],['filters','فلاتر'],['frame','إطار وشفافية']];
   return `<div class="tabs">${t.map(([k,l])=>`<button data-t="${k}" class="${panelMode===k?'on':''}">${l}</button>`).join('')}</div>`}
 function bindTabs(el){$('#panel').querySelectorAll('.tabs [data-t]').forEach(b=>b.onclick=()=>{if(b.dataset.t==='crop'){startCrop(el);return}panelMode=b.dataset.t;renderPanel()})}
 function renderRotate(el){const pn=$('#panel');const d=rotDeg(el);
@@ -937,48 +936,16 @@ async function faceCrop(el,pp){const img=imgCache.get(el.asset);const W=img.natu
 async function passportFlow(){
   const k=await menu('نوع الصورة الرسمية',IDP.map((p,i)=>({t:p.n,k:String(i)})));if(k===null)return;const pp=IDP[+k];
   const sh=await menu('الورقة التي ستطبع عليها',[{t:'ورقة صور 10×15',k:'10'},{t:'ورقة A4',k:'a4'}]);if(!sh)return;
-  const bg=HAS_ANDROID?await menu('لون الخلفية',[{t:'بدون تغيير',k:'none'},...BG_COLORS.map(c=>({t:c[1],k:c[0]}))]):'none';if(!bg)return;
   const files=await pickFiles();if(!files.length)return;
   await newProject(sh==='a4'?{n:'A4',w:210,h:297}:{n:'صورة 10×15',w:101.6,h:152.4},false);
   P.name='صورة رسمية '+fmt(pp.w/10)+'×'+fmt(pp.h/10);updateHeader();
   busy(true,'جاري تجهيز الصورة...');
   try{await addImageFile(files[0],0)}catch(e){busy(false);toast('تعذر فتح الصورة');return}
   const el=P.elements[P.elements.length-1];
-  if(bg!=='none'){$('#busyTxt').textContent='جاري تبديل الخلفية...';await removeBg(el,bg)}
   $('#busyTxt').textContent='جاري تحديد الوجه...';const found=await faceCrop(el,pp);
   el.w=pp.w;el.h=pp.h;el.rot=0;const n=tileAuto(el,2.5);
   busy(false);sel=el.id;panelMode='main';renderPanel();changed(true);
   toast(found?`تم: ${n} صورة. لتعديل القص: اضغط صورة ثم "قص" ثم "تكرار على الورقة"`:'لم يُعثر على الوجه: عدّل القص يدوياً ثم اضغط "تكرار على الورقة"')}
-
-/* ===== إزالة الخلفية ===== */
-const BG_COLORS=[['#ffffff','أبيض'],['#dbe9f6','أزرق فاتح'],['#4a86c5','أزرق'],['#e5e7eb','رمادي فاتح'],['#c62828','أحمر']];
-async function removeBg(el,color){
-  if(!HAS_ANDROID){toast('إزالة الخلفية تعمل داخل التطبيق على الهاتف');return false}
-  const orig=el.origAsset||el.asset;const img=imgCache.get(orig)||loadAsset(orig);if(!img.complete)await new Promise(r=>img.onload=r);
-  let maskKey=el.bgMask;
-  if(!maskKey||!assets[maskKey]){
-    const r=await callDirect(()=>Android.segment(canvasOf(img,1280).toDataURL('image/jpeg',.92)),90000);if(!r.ok){toast(r.msg||'تعذر فصل الخلفية');return false}
-    const m=await loadImg(r.url);maskKey=uid();assets[maskKey]=canvasOf(m).toDataURL('image/png');assetsDirty=true}
-  const mimg=await loadImg(assets[maskKey]);const W=img.naturalWidth,H=img.naturalHeight;
-  const fg=document.createElement('canvas');fg.width=W;fg.height=H;const fx=fg.getContext('2d');fx.drawImage(img,0,0);
-  fx.globalCompositeOperation='destination-in';fx.filter=`blur(${Math.max(1,Math.round(W/700))}px)`;fx.drawImage(mimg,0,0,W,H);fx.filter='none';
-  const out=document.createElement('canvas');out.width=W;out.height=H;const ox=out.getContext('2d');ox.fillStyle=color;ox.fillRect(0,0,W,H);ox.drawImage(fg,0,0);
-  const key=uid();assets[key]=out.toDataURL('image/jpeg',.94);assetsDirty=true;imgCache.set(key,await loadImg(assets[key]));
-  const old=el.asset;
-  for(const e of P.elements)if(e.type==='img'&&(e===el||e.asset===old)){e.asset=key;e.origAsset=orig;e.bgMask=maskKey;e.bgColor=color}
-  return true}
-function restoreBg(el){if(!el.origAsset)return;const cur=el.asset,o=el.origAsset;
-  for(const e of P.elements)if(e.type==='img'&&e.asset===cur){e.asset=o;delete e.origAsset;delete e.bgColor}}
-function renderBg(el){const pn=$('#panel');
-  pn.innerHTML=imgTabs()+`<div class="hint" style="text-align:right">تعمل على صور الأشخاص: يُفصل الشخص وتُبدّل الخلفية باللون المختار</div>
-  <div class="swatches" style="margin:8px 0">${BG_COLORS.map(c=>`<button class="sw ${el.bgColor===c[0]?'on':''}" data-c="${c[0]}" title="${c[1]}" style="background:${c[0]};width:40px;height:40px"></button>`).join('')}
-  <input type="color" id="bgC" value="${el.bgColor||'#ffffff'}" style="width:50px;height:40px;padding:2px"></div>
-  <div class="tools">${btn('bgRestore','استعادة الخلفية الأصلية')}</div>`;
-  bindTabs(el);
-  const apply=async c=>{busy(true,'جاري تبديل الخلفية...');const ok=await removeBg(el,c);busy(false);if(ok){renderPanel();changed(true)}};
-  pn.querySelectorAll('.sw').forEach(b=>b.onclick=()=>apply(b.dataset.c));
-  $('#bgC').onchange=e=>apply(e.target.value);
-  $('#bgRestore').onclick=()=>{restoreBg(el);renderPanel();changed(true)}}
 
 /* ===== الكولاج ===== */
 function grid(c,r){const a=[];for(let y=0;y<r;y++)for(let x=0;x<c;x++)a.push([x/c,y/r,1/c,1/r]);return a}

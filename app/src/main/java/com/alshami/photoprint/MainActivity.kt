@@ -12,10 +12,6 @@ import android.graphics.pdf.PdfRenderer
 import android.graphics.PointF
 import android.media.FaceDetector
 import androidx.core.content.FileProvider
-import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.segmentation.Segmentation
-import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import org.json.JSONArray
@@ -434,35 +430,6 @@ class MainActivity : ComponentActivity() {
                     b.recycle(); src.recycle()
                 } catch (e: Exception) { res.put("ok", false).put("msg", "تعذر تحليل الصورة") }
                 sendJs(res.put("type", "face"))
-            }.start()
-        }
-
-        /** فصل الشخص عن الخلفية بنموذج ML Kit المضمن */
-        @JavascriptInterface
-        fun segment(dataUrl: String) {
-            Thread {
-                val res = JSONObject()
-                try {
-                    val bytes = decodeDataUrl(dataUrl)
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    val seg = Segmentation.getClient(
-                        SelfieSegmenterOptions.Builder().setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build()
-                    )
-                    val mask = Tasks.await(seg.process(InputImage.fromBitmap(bmp, 0)))
-                    val mw = mask.width; val mh = mask.height
-                    val buf = mask.buffer; buf.rewind()
-                    val px = IntArray(mw * mh)
-                    for (i in 0 until mw * mh) {
-                        val a = (buf.float.coerceIn(0f, 1f) * 255).toInt()
-                        px[i] = (a shl 24) or 0xFFFFFF
-                    }
-                    val out = Bitmap.createBitmap(px, mw, mh, Bitmap.Config.ARGB_8888)
-                    val f = File(sharedDir, "mask_${System.currentTimeMillis()}.png")
-                    FileOutputStream(f).use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                    out.recycle(); bmp.recycle(); seg.close()
-                    res.put("ok", true).put("url", "https://appassets.androidplatform.net/shared/${f.name}")
-                } catch (e: Exception) { res.put("ok", false).put("msg", "تعذر فصل الخلفية: " + (e.message ?: "")) }
-                sendJs(res.put("type", "mask"))
             }.start()
         }
 

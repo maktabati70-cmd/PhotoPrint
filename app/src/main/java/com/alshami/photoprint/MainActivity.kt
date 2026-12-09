@@ -122,8 +122,9 @@ class MainActivity : ComponentActivity() {
                     if (params?.isCaptureEnabled == true) {
                         val dir = File(cacheDir, "camera").apply { mkdirs() }
                         val f = File(dir, "cam_${System.currentTimeMillis()}.jpg")
-                        camUri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", f)
-                        takePhoto.launch(camUri)
+                        val u = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", f)
+                        camUri = u
+                        takePhoto.launch(u)
                     } else pickImages.launch("image/*")
                     true
                 } catch (e: Exception) {

@@ -63,6 +63,8 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 .tools{display:flex;gap:7px;overflow-x:auto;padding:4px 0;scrollbar-width:none}
 .tools::-webkit-scrollbar{display:none}
 .tools button{white-space:nowrap;font-size:14px;padding:9px 12px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;padding:2px 0}
+.grid3 button{padding:11px 4px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hint{font-size:12px;color:var(--mut);text-align:center;padding:4px 0 2px}
 .frow{display:flex;gap:8px;align-items:center;margin:6px 0}
 .frow label{font-size:13px;color:var(--mut);white-space:nowrap}
@@ -608,9 +610,10 @@ cv.addEventListener('pointerup',endPtr);cv.addEventListener('pointercancel',endP
 function btn(id,label,cls=''){return `<button id="${id}" class="${cls}">${label}</button>`}
 function renderPanel(){
   const pn=$('#panel');const el=getSel();
-  if(!el){pn.innerHTML=`<div class="tools">${btn('bAddImg','+ صورة','primary')}${btn('bAddTxt','+ نص')}${btn('bAddPdf','+ من PDF')}${btn('bPaper','حجم الورقة')}${btn('bOrient',P&&P.landscape?'جعلها عمودية':'جعلها أفقية')}</div>
+  if(!el){pn.innerHTML=`<div class="grid3">${btn('bAddImg','+ صورة','primary')}${btn('bAddCam','+ من الكاميرا','primary')}${btn('bAddTxt','+ نص')}${btn('bAddPdf','+ من PDF')}${btn('bPaper','حجم الورقة')}${btn('bOrient',P&&P.landscape?'عمودي':'أفقي')}</div>
     <div class="hint">${P&&P.elements.length?'اضغط على صورة أو نص لتحديده • اسحب للتحريك • بإصبعين للتكبير والتدوير':'ابدأ بإضافة صورة إلى الورقة'}</div>`;
-    $('#bAddImg').onclick=()=>$('#fileIn').click();$('#bAddTxt').onclick=()=>addText();$('#bAddPdf').onclick=openPdfPicker;$('#bPaper').onclick=()=>openPaper('change');
+    $('#bAddImg').onclick=()=>$('#fileIn').click();$('#bAddTxt').onclick=()=>addText();
+    $('#bAddCam').onclick=async()=>{const f=await pickFiles({capture:true});if(!f.length)return;busy(true,'جاري إضافة الصورة...');try{await addImageFile(f[0],0)}catch(e){toast('تعذر فتح الصورة')}busy(false);renderPanel();changed(true)};$('#bAddPdf').onclick=openPdfPicker;$('#bPaper').onclick=()=>openPaper('change');
     $('#bOrient').onclick=()=>{P.landscape=!P.landscape;updateHeader();fitView();renderPanel();changed(true)};return}
   if(el.type==='img'){
     if(panelMode==='crop'&&crop)return renderCrop();

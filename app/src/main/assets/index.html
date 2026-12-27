@@ -178,9 +178,8 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 <section id="cam" class="screen" style="background:#000">
   <div id="camStage">
     <video id="camV" playsinline muted autoplay></video>
-    <canvas id="camO"></canvas>
     <div id="camFlash"></div>
-    <div class="camTop"><button class="camB" id="camClose">&#10005;</button><div id="camHint"></div><button class="camB" id="camTorch">فلاش</button><button class="camB" id="camAuto">تلقائي</button></div>
+    <div class="camTop"><button class="camB" id="camClose">&#10005;</button><div id="camHint"></div><button class="camB" id="camTorch">فلاش</button></div>
   </div>
   <div class="camBar">
     <div id="camModes"><button data-m="doc">مستند</button><button data-m="photo">صورة</button></div>
@@ -1099,7 +1098,7 @@ function fitLine(P){let mx=0,my=0;for(const p of P){mx+=p[0];my+=p[1]}mx/=P.leng
 function inter(l1,l2){const d=l1.a*l2.b-l2.a*l1.b;if(Math.abs(d)<1e-9)return null;return [(l1.b*l2.c-l2.b*l1.c)/d,(l2.a*l1.c-l1.a*l2.c)/d]}
 function order(q){const cx=q.reduce((s,p)=>s+p[0],0)/4,cy=q.reduce((s,p)=>s+p[1],0)/4;const s=q.slice().sort((a,b)=>Math.atan2(a[1]-cy,a[0]-cx)-Math.atan2(b[1]-cy,b[0]-cx));
   let k=0;for(let i=1;i<4;i++)if(s[i][0]+s[i][1]<s[k][0]+s[k][1])k=i;return [0,1,2,3].map(i=>s[(k+i)%4])}
-/* ===== ماسح المستندات: كاميرا حية + مراجعة متعددة الصفحات + تصدير ===== */
+/* ===== ماسح المستندات: تصوير ثم كشف الحواف + مراجعة متعددة الصفحات + تصدير ===== */
 const DETECT_FNS=[detectQuad,otsu,convexHull,polyArea,reduceTo4,goodAngles,support,refine,fitLine,inter,order];
 let detW=null;
 function detector(){if(detW)return detW;
@@ -1119,93 +1118,72 @@ async function blobCanvas(b,max){const bmp=await createImageBitmap(b);const k=ma
   c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close&&bmp.close();return c}
 function newPage(blob,w,h,q){return {id:uid(),blob,w,h,q,rot:0,filter:'magic',out:null,thumb:null}}
 
-/* ---------- الكاميرا ---------- */
-let CAM=null;const camV=$('#camV'),camO=$('#camO');
-function pref(k,d){try{const v=localStorage.getItem(k);return v===null?d:v==='1'}catch(e){return d}}
-function setPref(k,v){try{localStorage.setItem(k,v?'1':'0')}catch(e){}}
+/* ---------- الكاميرا: تصوير ثم كشف الحواف تلقائياً ---------- */
+let CAM=null;const camV=$('#camV');
 async function openCamera(mode,target,pages){
-  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){toast('الكاميرا غير مدعومة على هذا الجهاز');return}
-  if(HAS_ANDROID){const r=await callDirect(()=>Android.ensureCamera(),120000);if(!r.ok){toast('يلزم السماح للتطبيق باستخدام الكاميرا');return}}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){toast('الكاميرا غير مدعومة على هذا الجهاز');return false}
+  if(HAS_ANDROID){const r=await callDirect(()=>Android.ensureCamera(),120000);if(!r.ok){toast('يلزم السماح للتطبيق باستخدام الكاميرا');return false}}
   let stream;
   try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}})}
-  catch(e){try{stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}catch(e2){toast('تعذر فتح الكاميرا');return}}
+  catch(e){try{stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}catch(e2){toast('تعذر فتح الكاميرا');return false}}
   const track=stream.getVideoTracks()[0];let torchOk=false;try{torchOk=!!(track.getCapabilities&&track.getCapabilities().torch)}catch(e){}
-  CAM={stream,track,mode,target,pages:pages||[],auto:pref('pp_auto',true),torch:false,torchOk,q:null,disp:null,stable:0,cool:0,busy:false,shooting:false};
+  CAM={stream,track,mode,target,pages:pages||[],torch:false,torchOk,shooting:false};
   camV.srcObject=stream;try{await camV.play()}catch(e){}
-  show('cam');renderCam();camTick();requestAnimationFrame(camDraw)}
-function closeCamera(){if(!CAM)return;try{CAM.stream.getTracks().forEach(t=>t.stop())}catch(e){}camV.srcObject=null;const c=CAM;CAM=null;return c}
-function qDist(a,b,W,H){const d=Math.hypot(W,H);let m=0;for(let i=0;i<4;i++)m=Math.max(m,Math.hypot(a[i].x-b[i].x,a[i].y-b[i].y));return m/d}
-async function camTick(){if(!CAM)return;
-  if(CAM.mode==='doc'&&camV.videoWidth&&!CAM.busy&&!CAM.shooting){CAM.busy=true;
-    const q=await detectOn(camV,camV.videoWidth,camV.videoHeight,320);if(!CAM)return;CAM.busy=false;
-    if(q){CAM.stable=CAM.q&&qDist(q,CAM.q,camV.videoWidth,camV.videoHeight)<.012?CAM.stable+1:0;CAM.q=q;
-      if(CAM.lastQ&&qDist(q,CAM.lastQ,camV.videoWidth,camV.videoHeight)>.08)CAM.lastQ=null}   // صفحة جديدة أو تحركت الورقة
-    else{CAM.q=null;CAM.stable=0;CAM.lastQ=null}
-    if(CAM.auto&&CAM.stable>=5&&!CAM.lastQ&&Date.now()>CAM.cool)camShoot();
-    camHint()}
-  setTimeout(camTick,140)}
-function camHint(){const h=$('#camHint');if(!CAM)return;
-  h.textContent=CAM.mode==='photo'?'اضغط زر التصوير':!CAM.q?(CAM.pages.length?'ضع الصفحة التالية':'وجّه الكاميرا نحو الورقة'):CAM.lastQ&&CAM.auto?'تم الالتقاط، ضع الصفحة التالية':CAM.auto?(CAM.stable>=2?'ثبّت الهاتف... سيُلتقط تلقائياً':'تم اكتشاف الورقة'):'تم اكتشاف الورقة، اضغط للتصوير'}
-function camRect(){const W=camO.clientWidth,H=camO.clientHeight,vw=camV.videoWidth||1,vh=camV.videoHeight||1;const s=Math.min(W/vw,H/vh);return {s,ox:(W-vw*s)/2,oy:(H-vh*s)/2,W,H}}
-function camDraw(){if(!CAM)return;const r=camRect(),dpr=devicePixelRatio||1;if(camO.width!==Math.round(r.W*dpr)){camO.width=Math.round(r.W*dpr);camO.height=Math.round(r.H*dpr)}
-  const x=camO.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,r.W,r.H);
-  if(CAM.mode==='doc'&&CAM.q){if(!CAM.disp)CAM.disp=CAM.q.map(p=>({...p}));CAM.disp=CAM.disp.map((p,i)=>({x:p.x+(CAM.q[i].x-p.x)*.35,y:p.y+(CAM.q[i].y-p.y)*.35}));
-    const pp=CAM.disp.map(p=>({x:r.ox+p.x*r.s,y:r.oy+p.y*r.s}));const ready=Math.min(1,CAM.stable/5);
-    x.fillStyle=`rgba(45,212,191,${.12+ready*.22})`;x.strokeStyle=ready>=1?'#2dd4bf':'#f5a524';x.lineWidth=3;x.lineJoin='round';
-    x.beginPath();pp.forEach((p,i)=>i?x.lineTo(p.x,p.y):x.moveTo(p.x,p.y));x.closePath();x.fill();x.stroke();
-    pp.forEach(p=>{x.beginPath();x.arc(p.x,p.y,6,0,Math.PI*2);x.fillStyle='#fff';x.fill()})}
-  else if(CAM.mode==='doc')CAM.disp=null;
-  requestAnimationFrame(camDraw)}
+  show('cam');renderCam();return true}
+function closeCamera(){if(!CAM)return null;try{CAM.stream.getTracks().forEach(t=>t.stop())}catch(e){}camV.srcObject=null;const c=CAM;CAM=null;return c}
 async function grabFrame(){let bmp=null;
   if(window.ImageCapture&&CAM.track){try{bmp=await createImageBitmap(await new ImageCapture(CAM.track).takePhoto())}catch(e){bmp=null}}
   const W=bmp?bmp.width:camV.videoWidth,H=bmp?bmp.height:camV.videoHeight;const k=Math.min(1,3000/Math.max(W,H));
   const c=document.createElement('canvas');c.width=Math.round(W*k);c.height=Math.round(H*k);c.getContext('2d').drawImage(bmp||camV,0,0,c.width,c.height);if(bmp&&bmp.close)bmp.close();return c}
-async function camShoot(){if(!CAM||CAM.shooting)return;CAM.shooting=true;CAM.cool=Date.now()+2500;CAM.stable=0;
+async function camShoot(){if(!CAM||CAM.shooting)return;CAM.shooting=true;
   const fl=$('#camFlash');fl.style.opacity='.85';setTimeout(()=>fl.style.opacity='0',120);
-  const vw=camV.videoWidth,vh=camV.videoHeight,pq=CAM.q;CAM.lastQ=pq;
-  let src;try{src=await grabFrame()}catch(e){CAM&&(CAM.shooting=false);toast('تعذر الالتقاط');return}
+  let src;try{src=await grabFrame()}catch(e){if(CAM)CAM.shooting=false;toast('تعذر الالتقاط');return}
   if(!CAM)return;
   if(CAM.mode==='photo'){const blob=await toBlob(src,.93);const c=closeCamera();photoTaken(blob,c.target);return}
-  let q=await detectOn(src,src.width,src.height,420);
-  if(!q&&pq&&Math.abs(vw/vh-src.width/src.height)<.02)q=pq.map(p=>({x:p.x*src.width/vw,y:p.y*src.height/vh}));
-  if(!CAM)return;CAM.pages.push(newPage(await toBlob(src,.92),src.width,src.height,q||fullQuad(src)));CAM.shooting=false;renderCam()}
+  busy(true,'جاري تحديد حواف الورقة...');
+  const q=await detectOn(src,src.width,src.height,420);
+  const p=newPage(await toBlob(src,.92),src.width,src.height,q||fullQuad(src));p.auto=!!q;
+  const c=closeCamera();busy(false);c.pages.push(p);openReview(c.pages,c.target,c.pages.length-1)}
 function photoTaken(blob,target){const url=URL.createObjectURL(blob);
   if(target==='current'&&P){show('editor');addSharedToCurrent({images:[url],text:''})}
   else{pendingShare={images:[url],text:''};paperSel=0;paperOrient='p';openPaper('new');toast('اختر حجم الورقة للصورة')}}
-async function camGallery(){const files=await pickFiles({multiple:true});if(!files.length||!CAM)return;busy(true,'جاري تحليل الصور...');
-  for(const f of files){try{const c=await blobCanvas(f,3000);const q=await detectOn(c,c.width,c.height,420);CAM.pages.push(newPage(await toBlob(c,.92),c.width,c.height,q||fullQuad(c)))}catch(e){}}
-  busy(false);renderCam();if(CAM.pages.length)camDone()}
-function camDone(){const c=closeCamera();if(!c)return;if(!c.pages.length){show(c.target==='current'&&P?'editor':'home');return}openReview(c.pages,c.target)}
+async function camGallery(){const files=await pickFiles({multiple:true});if(!files.length||!CAM)return;busy(true,'جاري تحديد الحواف...');const start=CAM.pages.length;
+  for(const f of files){try{const c=await blobCanvas(f,3000);const q=await detectOn(c,c.width,c.height,420);const p=newPage(await toBlob(c,.92),c.width,c.height,q||fullQuad(c));p.auto=!!q;CAM.pages.push(p)}catch(e){}}
+  busy(false);const c=closeCamera();if(!c.pages.length){show(c.target==='current'&&P?'editor':'home');return}
+  openReview(c.pages,c.target,files.length===1?c.pages.length-1:-1,start)}
 function renderCam(){if(!CAM)return;const doc=CAM.mode==='doc',n=CAM.pages.length;
   document.querySelectorAll('#camModes button').forEach(b=>b.classList.toggle('on',b.dataset.m===CAM.mode));
-  $('#camAuto').style.visibility=doc?'visible':'hidden';$('#camAuto').classList.toggle('on',CAM.auto);
   $('#camTorch').style.visibility=CAM.torchOk?'visible':'hidden';$('#camTorch').classList.toggle('on',CAM.torch);
-  $('#camDone').style.visibility=doc&&n?'visible':'hidden';$('#camDone').textContent=n?'تم ('+n+')':'تم';
-  $('#camGal').style.visibility=doc?'visible':'hidden';camHint()}
-document.querySelectorAll('#camModes button').forEach(b=>b.onclick=()=>{if(!CAM)return;if(b.dataset.m==='photo'&&CAM.pages.length){toast('أنهِ المستند الحالي أولاً بزر "تم"');return}CAM.mode=b.dataset.m;CAM.q=null;CAM.stable=0;renderCam()});
-$('#camShut').onclick=camShoot;$('#camDone').onclick=camDone;$('#camGal').onclick=camGallery;
-$('#camClose').onclick=()=>{const c=closeCamera();if(c&&c.pages.length){openReview(c.pages,c.target);return}show(c&&c.target==='current'&&P?'editor':'home')};
-$('#camAuto').onclick=()=>{CAM.auto=!CAM.auto;setPref('pp_auto',CAM.auto);CAM.stable=0;renderCam();toast(CAM.auto?'الالتقاط التلقائي مفعّل':'الالتقاط التلقائي متوقف')};
+  $('#camDone').style.visibility=doc&&n?'visible':'hidden';$('#camDone').textContent='تم ('+n+')';
+  $('#camGal').style.visibility=doc?'visible':'hidden';
+  $('#camHint').textContent=doc?'صوّر الورقة كاملة، والحواف تُحدد تلقائياً بعد التصوير':'اضغط زر التصوير'}
+document.querySelectorAll('#camModes button').forEach(b=>b.onclick=()=>{if(!CAM)return;if(b.dataset.m==='photo'&&CAM.pages.length){toast('أنهِ المستند الحالي أولاً بزر "تم"');return}CAM.mode=b.dataset.m;renderCam()});
+$('#camShut').onclick=camShoot;$('#camGal').onclick=camGallery;
+$('#camDone').onclick=()=>{const c=closeCamera();if(c)openReview(c.pages,c.target,-1)};
+$('#camClose').onclick=()=>{const c=closeCamera();if(c&&c.pages.length){openReview(c.pages,c.target,-1);return}show(c&&c.target==='current'&&P?'editor':'home')};
 $('#camTorch').onclick=async()=>{try{CAM.torch=!CAM.torch;await CAM.track.applyConstraints({advanced:[{torch:CAM.torch}]})}catch(e){CAM.torch=false;toast('الفلاش غير متاح')}renderCam()};
 $('#camFab').onclick=()=>openCamera('doc','new');
 
-/* ---------- المعالجة ---------- */
+/* ---------- المعالجة: معاينة سريعة، والدقة الكاملة عند التصدير فقط ---------- */
+const PREV=1200,FULL=2200;
 function homography(dst,src){const A=[],B=[];for(let i=0;i<4;i++){const {x,y}=dst[i],{x:u,y:v}=src[i];A.push([x,y,1,0,0,0,-u*x,-u*y]);B.push(u);A.push([0,0,0,x,y,1,-v*x,-v*y]);B.push(v)}
   for(let c=0;c<8;c++){let p=c;for(let r=c+1;r<8;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;[A[c],A[p]]=[A[p],A[c]];[B[c],B[p]]=[B[p],B[c]];
     for(let r=0;r<8;r++){if(r===c)continue;const f=A[r][c]/A[c][c];for(let k=c;k<8;k++)A[r][k]-=f*A[c][k];B[r]-=f*B[c]}}
   return B.map((b,i)=>b/A[i][i])}
-function warp(S,q){const L=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);let ow=(L(q[0],q[1])+L(q[3],q[2]))/2,oh=(L(q[0],q[3])+L(q[1],q[2]))/2;
-  const k=Math.min(2400/Math.max(ow,oh),1.6);ow=Math.max(8,Math.round(ow*k));oh=Math.max(8,Math.round(oh*k));
+function warp(S,q,maxLong){const L=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);let ow=(L(q[0],q[1])+L(q[3],q[2]))/2,oh=(L(q[0],q[3])+L(q[1],q[2]))/2;
+  const k=Math.min(maxLong/Math.max(ow,oh),1.6);ow=Math.max(8,Math.round(ow*k));oh=Math.max(8,Math.round(oh*k));
   const h=homography([{x:0,y:0},{x:ow,y:0},{x:ow,y:oh},{x:0,y:oh}],q);const sw=S.width,sh=S.height;
   const sd=S.getContext('2d',{willReadFrequently:true}).getImageData(0,0,sw,sh).data;const out=document.createElement('canvas');out.width=ow;out.height=oh;
   const ox=out.getContext('2d');const od=ox.createImageData(ow,oh),o=od.data;
-  for(let y=0;y<oh;y++)for(let x=0;x<ow;x++){const z=h[6]*x+h[7]*y+1;let u=(h[0]*x+h[1]*y+h[2])/z,v=(h[3]*x+h[4]*y+h[5])/z;
-    u=Math.min(sw-1.001,Math.max(0,u));v=Math.min(sh-1.001,Math.max(0,v));const x0=u|0,y0=v|0,fx=u-x0,fy=v-y0,i=(y*ow+x)*4,a=(y0*sw+x0)*4,b=a+4,c=a+sw*4,d=c+4;
-    for(let ch=0;ch<3;ch++)o[i+ch]=(sd[a+ch]*(1-fx)+sd[b+ch]*fx)*(1-fy)+(sd[c+ch]*(1-fx)+sd[d+ch]*fx)*fy;o[i+3]=255}
+  for(let y=0;y<oh;y++){let nu=h[1]*y+h[2],nv=h[4]*y+h[5],z=h[7]*y+1;
+    for(let x=0;x<ow;x++,nu+=h[0],nv+=h[3],z+=h[6]){let u=nu/z,v=nv/z;
+      u=u<0?0:u>sw-1.001?sw-1.001:u;v=v<0?0:v>sh-1.001?sh-1.001:v;const x0=u|0,y0=v|0,fx=u-x0,fy=v-y0,i=(y*ow+x)*4,a=(y0*sw+x0)*4,b=a+4,c=a+sw*4,d=c+4;
+      const w00=(1-fx)*(1-fy),w01=fx*(1-fy),w10=(1-fx)*fy,w11=fx*fy;
+      o[i]=sd[a]*w00+sd[b]*w01+sd[c]*w10+sd[d]*w11;o[i+1]=sd[a+1]*w00+sd[b+1]*w01+sd[c+1]*w10+sd[d+1]*w11;o[i+2]=sd[a+2]*w00+sd[b+2]*w01+sd[c+2]*w10+sd[d+2]*w11;o[i+3]=255}}
   ox.putImageData(od,0,0);return out}
 function rotCanvas(c,rot){rot=((rot%4)+4)%4;if(!rot)return c;const o=document.createElement('canvas');o.width=rot%2?c.height:c.width;o.height=rot%2?c.width:c.height;
   const x=o.getContext('2d');x.translate(o.width/2,o.height/2);x.rotate(rot*Math.PI/2);x.drawImage(c,-c.width/2,-c.height/2);return o}
-function paperWhite(base){ // تقدير لون الورقة تحت النص (إغلاق مورفولوجي ثم تنعيم) لإزالة الظلال والإضاءة غير المتساوية
+function paperWhite(base){ // لون الورقة تحت النص (إغلاق مورفولوجي على نسخة صغيرة) لإزالة الظلال والإضاءة غير المتساوية
   const w=base.width,h=base.height,sw=Math.max(4,Math.round(w/14)),sh=Math.max(4,Math.round(h/14));
   const sm=document.createElement('canvas');sm.width=sw;sm.height=sh;const sx=sm.getContext('2d',{willReadFrequently:true});sx.drawImage(base,0,0,sw,sh);
   const d=sx.getImageData(0,0,sw,sh),p=d.data;
@@ -1213,47 +1191,52 @@ function paperWhite(base){ // تقدير لون الورقة تحت النص (إ
     for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){const i=(y*sw+x)*4;for(let c=0;c<3;c++){let m=0;
       for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const yy=Math.min(sh-1,Math.max(0,y+dy)),xx=Math.min(sw-1,Math.max(0,x+dx));const v=s[(yy*sw+xx)*4+c];if(v>m)m=v}p[i+c]=m}}}
   sx.putImageData(d,0,0);const bg=document.createElement('canvas');bg.width=w;bg.height=h;const bx=bg.getContext('2d',{willReadFrequently:true});
-  bx.filter='blur(6px)';bx.imageSmoothingQuality='high';bx.drawImage(sm,0,0,w,h);return bx.getImageData(0,0,w,h).data}
+  bx.imageSmoothingQuality='high';bx.drawImage(sm,0,0,w,h);return bx.getImageData(0,0,w,h).data}
 function scanFilter(base,mode){const w=base.width,h=base.height;const out=document.createElement('canvas');out.width=w;out.height=h;const x=out.getContext('2d',{willReadFrequently:true});x.drawImage(base,0,0);
   if(mode==='orig')return out;
   const d=x.getImageData(0,0,w,h),p=d.data,b=paperWhite(base);
-  for(let i=0;i<p.length;i+=4){let r=Math.min(255,p[i]/Math.max(1,b[i])*250),g=Math.min(255,p[i+1]/Math.max(1,b[i+1])*250),bb=Math.min(255,p[i+2]/Math.max(1,b[i+2])*250);
+  for(let i=0;i<p.length;i+=4){let r=p[i]/(b[i]||1)*250,g=p[i+1]/(b[i+1]||1)*250,bb=p[i+2]/(b[i+2]||1)*250;if(r>255)r=255;if(g>255)g=255;if(bb>255)bb=255;
     const y=.299*r+.587*g+.114*bb;
-    if(mode==='bw'){const v=y>=205?255:y<=115?0:Math.pow((y-115)/90,1.4)*255;r=g=bb=v}
-    else if(mode==='gray'){const v=Math.min(255,Math.max(0,(y-128)*1.15+136));r=g=bb=v}
-    else{const sat=1.3,con=1.15;r=y+(r-y)*sat;g=y+(g-y)*sat;bb=y+(bb-y)*sat;r=(r-128)*con+136;g=(g-128)*con+136;bb=(bb-128)*con+136}
-    p[i]=r;p[i+1]=g;p[i+2]=bb}
+    if(mode==='bw'){const v=y>=205?255:y<=115?0:Math.pow((y-115)/90,1.4)*255;p[i]=p[i+1]=p[i+2]=v}
+    else if(mode==='gray'){p[i]=p[i+1]=p[i+2]=(y-128)*1.15+136}
+    else{p[i]=(y+(r-y)*1.3-128)*1.15+136;p[i+1]=(y+(g-y)*1.3-128)*1.15+136;p[i+2]=(y+(bb-y)*1.3-128)*1.15+136}}
   x.putImageData(d,0,0);return out}
-async function processPage(p,keepView){const src=await blobCanvas(p.blob);const res=scanFilter(rotCanvas(warp(src,p.q),p.rot),p.filter);
-  p.out=await toBlob(res,.9);p.ow=res.width;p.oh=res.height;const k=150/Math.max(res.width,res.height);const t=document.createElement('canvas');
-  t.width=Math.round(res.width*k);t.height=Math.round(res.height*k);t.getContext('2d').drawImage(res,0,0,t.width,t.height);p.thumb=t.toDataURL('image/jpeg',.7);
-  return keepView?res:null}
+function thumbOf(v){const k=150/Math.max(v.width,v.height);const t=document.createElement('canvas');t.width=Math.round(v.width*k);t.height=Math.round(v.height*k);t.getContext('2d').drawImage(v,0,0,t.width,t.height);return t.toDataURL('image/jpeg',.7)}
+async function refreshPage(p){ // التقويم مرة واحدة للمعاينة، ثم التدوير والفلتر فوريان
+  if(!p.prev){const src=await blobCanvas(p.blob,1800);const k=src.width/p.w;p.prev=warp(src,p.q.map(c=>({x:c.x*k,y:c.y*k})),PREV)}
+  const v=scanFilter(rotCanvas(p.prev,p.rot),p.filter);p.ow=v.width;p.oh=v.height;p.thumb=thumbOf(v);return v}
+async function fullOut(p){const src=await blobCanvas(p.blob);return toBlob(scanFilter(rotCanvas(warp(src,p.q,FULL),p.rot),p.filter),.9)}
 
 /* ---------- المراجعة ---------- */
 let SC=null;const scCv=$('#scCv');let scView={s:1,ox:0,oy:0},scDrag=null;
-async function openReview(pages,target){SC={pages,target,cur:0,mode:'view',view:null,edit:null};show('scan');
-  busy(true,'جاري تحسين الصفحات...');for(let i=0;i<pages.length;i++){$('#busyTxt').textContent=`جاري تحسين الصفحة ${i+1} من ${pages.length}`;await sleep(10);if(!pages[i].out)await processPage(pages[i])}
-  busy(false);await selectPage(0)}
-async function selectPage(i){if(!SC)return;SC.cur=Math.max(0,Math.min(SC.pages.length-1,i));SC.mode='view';const p=SC.pages[SC.cur];SC.view=p&&p.out?await blobCanvas(p.out):null;renderReview()}
-function renderReview(){if(!SC)return;const n=SC.pages.length;$('#scTitle').textContent='مستند • '+n+(n===1?' صفحة':' صفحات');
-  $('#scStrip').innerHTML=SC.pages.map((p,i)=>`<button class="scT ${i===SC.cur?'on':''}" data-i="${i}"><img src="${p.thumb||''}"><b>${i+1}</b></button>`).join('')+`<button class="scT add" id="scAdd">+<br><small>صفحة</small></button>`;
-  $('#scStrip').querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>selectPage(+b.dataset.i));$('#scAdd').onclick=()=>openCamera('doc',SC.target,SC.pages);
+async function openReview(pages,target,editIdx=-1){SC={pages,target,cur:0,mode:'view',view:null,edit:null};show('scan');
+  const todo=pages.filter((p,i)=>!p.thumb&&i!==editIdx);if(todo.length>1)busy(true,'جاري تجهيز الصفحات...');
+  for(let i=0;i<todo.length;i++){if(todo.length>1)$('#busyTxt').textContent=`جاري تجهيز الصفحة ${i+1} من ${todo.length}`;await sleep(5);await refreshPage(todo[i])}
+  busy(false);
+  if(editIdx>=0){SC.cur=editIdx;await enterEdit(SC.pages[editIdx]);if(!SC.pages[editIdx].auto)toast('لم تُكتشف الحواف تلقائياً، اسحب الزوايا إلى أطراف الورقة')}
+  else await selectPage(SC.cur)}
+async function selectPage(i,view){if(!SC)return;SC.cur=Math.max(0,Math.min(SC.pages.length-1,i));SC.mode='view';const p=SC.pages[SC.cur];SC.view=view||(p?await refreshPage(p):null);renderReview()}
+async function enterEdit(p){const src=await blobCanvas(p.blob,2000);const k=src.width/p.w;SC.edit={src,k,q:p.q.map(c=>({x:c.x*k,y:c.y*k}))};SC.mode='edit';renderReview()}
+function renderReview(){if(!SC)return;const n=SC.pages.length;$('#scTitle').textContent=SC.mode==='edit'?'تأكيد حواف الصفحة '+(SC.cur+1):'مستند • '+n+(n===1?' صفحة':' صفحات');
+  $('#scStrip').innerHTML=SC.pages.map((p,i)=>`<button class="scT ${i===SC.cur?'on':''}" data-i="${i}">${p.thumb?`<img src="${p.thumb}">`:''}<b>${i+1}</b></button>`).join('')+`<button class="scT add" id="scAdd">+<br><small>صفحة</small></button>`;
+  $('#scStrip').querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{if(SC.mode!=='edit')selectPage(+b.dataset.i)});
+  $('#scAdd').onclick=()=>{if(SC.mode!=='edit')openCamera('doc',SC.target,SC.pages)};
   const pn=$('#scPanel');const p=SC.pages[SC.cur];
-  if(SC.mode==='edit'){pn.innerHTML=`<div class="hint">اسحب الزوايا أو منتصف الأضلاع إلى حواف الورقة</div>
-    <div class="grid3">${btn('seAuto','كشف تلقائي')}${btn('seFull','كامل الصورة')}${btn('seNo','إلغاء')}</div><button class="primary wide" id="seOk" style="margin-top:6px">تطبيق الحواف</button>`;
+  if(SC.mode==='edit'){pn.innerHTML=`<div class="hint">عدّل الزوايا إن لزم، ثم اضغط متابعة</div>
+    <div class="grid3">${btn('seAuto','كشف تلقائي')}${btn('seFull','كامل الصورة')}${btn('seNo','إلغاء')}</div><button class="primary wide" id="seOk" style="margin-top:6px">متابعة</button>`;
     $('#seAuto').onclick=async()=>{busy(true,'جاري الكشف...');const q=await detectOn(SC.edit.src,SC.edit.src.width,SC.edit.src.height,420);busy(false);if(q){SC.edit.q=q;drawScan()}else toast('لم تُكتشف الحواف، اسحب الزوايا يدوياً')};
     $('#seFull').onclick=()=>{SC.edit.q=fullQuad(SC.edit.src);drawScan()};
-    $('#seNo').onclick=()=>{SC.mode='view';SC.edit=null;renderReview()};
-    $('#seOk').onclick=async()=>{const k=SC.edit.k;p.q=SC.edit.q.map(c=>({x:c.x/k,y:c.y/k}));SC.edit=null;busy(true,'جاري التقويم...');await sleep(20);await processPage(p);busy(false);selectPage(SC.cur)};
+    $('#seNo').onclick=()=>{SC.edit=null;selectPage(SC.cur)};
+    $('#seOk').onclick=async()=>{const k=SC.edit.k;p.q=SC.edit.q.map(c=>({x:c.x/k,y:c.y/k}));p.prev=null;SC.edit=null;busy(true,'جاري التقويم...');await sleep(10);const v=await refreshPage(p);busy(false);selectPage(SC.cur,v)};
     drawScan();return}
   const F=[['magic','سحري'],['bw','أبيض وأسود'],['gray','رمادي'],['orig','الأصلي']];
   pn.innerHTML=`<div class="tools">${F.map(f=>btn('sf_'+f[0],f[1],'tog'+(p&&p.filter===f[0]?' on':''))).join('')}${btn('sfAll','للكل')}</div>
     <div class="tools">${btn('spEdit','الحواف')}${btn('spRot','تدوير')}${btn('spPrev','نقل يمين')}${btn('spNext','نقل يسار')}${btn('spDel','حذف','danger')}</div>
     <div class="grid3" style="margin-top:4px">${btn('exPdf','PDF','primary')}${btn('exImg','صور')}${btn('exShare','مشاركة')}${btn('exPrint','طباعة')}${btn('exArc','حفظ في الأرشيف')}${btn('exEd',SC.target==='current'?'إلى الورقة':'فتح في المحرر')}</div>`;
-  F.forEach(f=>$('#sf_'+f[0]).onclick=async()=>{p.filter=f[0];busy(true,'جاري التطبيق...');await sleep(20);await processPage(p);busy(false);selectPage(SC.cur)});
-  $('#sfAll').onclick=async()=>{busy(true,'جاري التطبيق على كل الصفحات...');for(const q of SC.pages)if(q.filter!==p.filter){q.filter=p.filter;await processPage(q)}busy(false);toast('تم تطبيق "'+F.find(f=>f[0]===p.filter)[1]+'" على كل الصفحات');renderReview()};
-  $('#spEdit').onclick=async()=>{busy(true,'جاري التحميل...');const src=await blobCanvas(p.blob,2400);const k=src.width/p.w;SC.edit={src,k,q:p.q.map(c=>({x:c.x*k,y:c.y*k}))};SC.mode='edit';busy(false);renderReview()};
-  $('#spRot').onclick=async()=>{p.rot=(p.rot+1)%4;busy(true,'جاري التدوير...');await sleep(20);await processPage(p);busy(false);selectPage(SC.cur)};
+  F.forEach(f=>$('#sf_'+f[0]).onclick=async()=>{p.filter=f[0];selectPage(SC.cur,await refreshPage(p))});
+  $('#sfAll').onclick=async()=>{busy(true,'جاري التطبيق على كل الصفحات...');for(const q of SC.pages)if(q.filter!==p.filter){q.filter=p.filter;await refreshPage(q)}busy(false);toast('تم تطبيق "'+F.find(f=>f[0]===p.filter)[1]+'" على كل الصفحات');renderReview()};
+  $('#spEdit').onclick=()=>enterEdit(p);
+  $('#spRot').onclick=async()=>{p.rot=(p.rot+1)%4;selectPage(SC.cur,await refreshPage(p))};
   const mv=d=>{const i=SC.cur,j=i+d;if(j<0||j>=SC.pages.length)return;[SC.pages[i],SC.pages[j]]=[SC.pages[j],SC.pages[i]];SC.cur=j;renderReview()};
   $('#spPrev').onclick=()=>mv(-1);$('#spNext').onclick=()=>mv(1);
   $('#spDel').onclick=async()=>{if(!await confirmBox('حذف الصفحة '+(SC.cur+1)+'؟','حذف'))return;SC.pages.splice(SC.cur,1);if(!SC.pages.length){const t=SC.target;SC=null;show(t==='current'&&P?'editor':'home');return}selectPage(Math.min(SC.cur,SC.pages.length-1))};
@@ -1265,21 +1248,24 @@ function renderReview(){if(!SC)return;const n=SC.pages.length;$('#scTitle').text
 function docName(){const d=new Date();return 'مستند '+d.toLocaleDateString('ar-SY',{month:'short',day:'numeric'})+' '+d.toLocaleTimeString('ar-SY',{hour:'2-digit',minute:'2-digit'})}
 function pageMm(p){const r=p.ow/p.oh,A=210/297;if(Math.abs(r-A)/A<.15)return [210,297];if(Math.abs(r-1/A)/(1/A)<.15)return [297,210];return r<1?[210,210/r]:[210*r,210]}
 function readBlob(b){return new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)})}
-async function exportDoc(action){
-  if(!HAS_ANDROID){for(const [i,p] of SC.pages.entries()){const a=document.createElement('a');a.href=URL.createObjectURL(p.out);a.download='page'+(i+1)+'.jpg';a.click()}return}
-  busy(true,'جاري تجهيز الملف...');const id=Android.docBegin();
-  for(const p of SC.pages){const [w,h]=pageMm(p);if(!Android.docAddPage(id,await readBlob(p.out),w,h)){busy(false);toast('تعذر تجهيز صفحة');return}}
+async function fullPages(label){const out=[];for(const [i,p] of SC.pages.entries()){$('#busyTxt').textContent=`${label} ${i+1} من ${SC.pages.length}`;await sleep(5);out.push(await fullOut(p))}return out}
+async function exportDoc(action){busy(true,'جاري التجهيز...');const blobs=await fullPages('جاري تجهيز الصفحة');
+  if(!HAS_ANDROID){busy(false);blobs.forEach((b,i)=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='page'+(i+1)+'.jpg';a.click()});return}
+  const id=Android.docBegin();
+  for(const [i,p] of SC.pages.entries()){const [w,h]=pageMm(p);if(!Android.docAddPage(id,await readBlob(blobs[i]),w,h)){busy(false);toast('تعذر تجهيز صفحة');return}}
+  $('#busyTxt').textContent='جاري إنشاء الملف...';
   const r=await callDirect(()=>Android.docFinish(id,docName(),action),180000);busy(false);
   if(!r.ok){toast(r.msg);return}if(r.msg)toast(r.msg);if(r.pdf){PDF=r.pdf;pdfPrintDialog()}}
-async function docToArchive(){const name=docName();const f={id:uid(),name,created:Date.now()};await dbPut('folders',f);busy(true,'جاري الحفظ في الأرشيف...');const ids=[];
+async function docToArchive(){const name=docName();busy(true,'جاري الحفظ في الأرشيف...');const blobs=await fullPages('جاري حفظ الصفحة');
+  const f={id:uid(),name,created:Date.now()};await dbPut('folders',f);const ids=[];
   for(const [i,p] of SC.pages.entries()){const [w,h]=pageMm(p);
     P={id:uid(),name:name+' - صفحة '+(i+1),folderId:f.id,paper:paperFromMm(w,h),landscape:w>h,elements:[],created:Date.now(),updated:Date.now(),printed:0};
     assets={};assetsDirty=true;imgCache.clear();procCache.clear();
     const {w:pw,h:ph}=pageWH();const k=Math.min(pw/p.ow,ph/p.oh);
-    try{await addImageFile(new File([p.out],'scan.jpg',{type:'image/jpeg'}),0,{w:p.ow*k,h:p.oh*k});await saveNow(true,true);ids.push(P.id)}catch(e){}}
+    try{await addImageFile(new File([blobs[i]],'scan.jpg',{type:'image/jpeg'}),0,{w:p.ow*k,h:p.oh*k});await saveNow(true,true);ids.push(P.id)}catch(e){}}
   const base=Date.now();for(let i=0;i<ids.length;i++){const rec=await dbGet('projects',ids[i]);if(rec){rec.updated=base-i*1000;await dbPut('projects',rec)}}
   P=null;SC=null;busy(false);curFolder=f.id;show('home');await loadHome();toast('تم الحفظ في مجلد "'+name+'"')}
-async function docToEditor(){const p=SC.pages[SC.cur];const file=new File([p.out],'scan.jpg',{type:'image/jpeg'});busy(true,'جاري الفتح...');
+async function docToEditor(){const p=SC.pages[SC.cur];busy(true,'جاري الفتح...');const file=new File([await fullOut(p)],'scan.jpg',{type:'image/jpeg'});
   if(SC.target!=='current'||!P){await newProject({n:'A4',w:210,h:297},p.ow>p.oh);P.name=docName();updateHeader()}
   const {w,h}=pageWH();const k=Math.min(w/p.ow,h/p.oh);try{await addImageFile(file,0,{w:p.ow*k,h:p.oh*k})}catch(e){}
   SC=null;busy(false);show('editor');sel=null;renderPanel();changed(true)}
@@ -1308,7 +1294,7 @@ scCv.addEventListener('pointermove',e=>{if(!scDrag||!SC||!SC.edit)return;const r
   drawScan()});
 const scUp=()=>{if(scDrag){scDrag=null;drawScan()}};scCv.addEventListener('pointerup',scUp);scCv.addEventListener('pointercancel',scUp);
 new ResizeObserver(()=>{if(SC&&document.querySelector('#scan.active'))drawScan()}).observe($('#scStage'));
-$('#scBack').onclick=async()=>{if(!SC)return show('home');if(SC.mode==='edit'){SC.mode='view';SC.edit=null;renderReview();return}
+$('#scBack').onclick=async()=>{if(!SC)return show('home');if(SC.mode==='edit'){SC.edit=null;selectPage(SC.cur);return}
   if(!await confirmBox('الخروج دون حفظ المستند؟ الصفحات الممسوحة ستُفقد.','خروج'))return;const t=SC.target;SC=null;show(t==='current'&&P?'editor':'home')};
 $('#qPass').onclick=passportFlow;$('#qCol').onclick=()=>collageFlow(false);$('#qScan').onclick=()=>openCamera('doc','new');
 

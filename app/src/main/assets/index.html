@@ -104,6 +104,28 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 .fcell.on{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc)}
 .bar .icon.sm{font-size:21px;padding:4px 6px}
 .bar .icon:disabled{opacity:.3}
+#camStage{flex:1;position:relative;overflow:hidden;background:#000}
+#camV,#camO{position:absolute;inset:0;width:100%;height:100%}
+#camV{object-fit:contain}#camO{pointer-events:none}
+#camFlash{position:absolute;inset:0;background:#fff;opacity:0;transition:opacity .15s;pointer-events:none}
+.camTop{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:8px;padding:10px;padding-top:max(10px,env(safe-area-inset-top));background:linear-gradient(#000b,#0000)}
+#camHint{flex:1;text-align:center;font-size:14px;color:#fff;text-shadow:0 1px 3px #000}
+.camB{background:#ffffff22;border:1px solid #ffffff44;color:#fff;border-radius:20px;padding:8px 12px;font-size:14px}
+.camB.on{background:var(--acc2);color:#032b26;border-color:var(--acc2);font-weight:700}
+.camBar{background:#000;padding:10px 14px;padding-bottom:max(14px,env(safe-area-inset-bottom))}
+#camModes{display:flex;justify-content:center;gap:6px;margin-bottom:10px}
+#camModes button{background:none;border:none;color:#aaa;font-weight:700;padding:6px 16px;border-radius:16px}
+#camModes button.on{color:#1a1200;background:var(--acc)}
+.camRow{display:flex;align-items:center;justify-content:space-between}.camRow .camB{min-width:78px}
+#camShut{width:74px;height:74px;border-radius:50%;background:#fff;border:5px solid #000;box-shadow:0 0 0 3px #fff;padding:0}
+.scStrip{display:flex;gap:8px;overflow-x:auto;padding:8px 10px;background:var(--card);border-top:1px solid var(--line);scrollbar-width:none}
+.scT{flex:0 0 auto;width:60px;height:78px;padding:2px;position:relative;border-radius:8px;background:#0b0e13}
+.scT img{width:100%;height:100%;object-fit:contain;display:block}
+.scT b{position:absolute;bottom:3px;right:4px;font-size:11px;background:#000b;border-radius:6px;padding:0 5px;color:#fff}
+.scT.on{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc)}.scT.add{color:var(--acc2);font-size:22px;font-weight:800;line-height:1.1}
+.fab.camfab{left:16px;transform:none;padding:14px 16px;display:flex;align-items:center;gap:6px;background:var(--acc2);color:#032b26}
+.fab.camfab:active{transform:scale(.97)}
+#newBtn{left:auto;right:16px;transform:none}#newBtn:active{transform:scale(.97)}
 .about{line-height:1.9;font-size:14px;color:var(--mut)}
 .about b{color:var(--txt)}
 </style>
@@ -117,6 +139,7 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
   <div id="folders" class="chips"></div>
   <div id="projects" class="grid"></div>
   <button id="newBtn" class="fab">+ طباعة جديدة</button>
+  <button id="camFab" class="fab camfab"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.6"/></svg>كاميرا</button>
   <div id="selBar"><button class="danger" id="sbDel">حذف</button><button id="sbMove">نقل</button><button id="sbAll">تحديد الكل</button><button id="sbNo">إلغاء</button></div>
 </section>
 
@@ -146,9 +169,23 @@ input:focus,textarea:focus{outline:none;border-color:var(--acc)}
 </section>
 
 <section id="scan" class="screen">
-  <header class="bar"><button class="icon" id="scBack">&#8250;</button><h1>مسح مستند</h1></header>
+  <header class="bar"><button class="icon" id="scBack">&#8250;</button><h1 id="scTitle">مستند</h1></header>
   <div id="scStage" style="flex:1;position:relative;background:#0a0d12;touch-action:none"><canvas id="scCv" style="position:absolute;inset:0;width:100%;height:100%;touch-action:none"></canvas></div>
+  <div id="scStrip" class="scStrip"></div>
   <div id="scPanel" class="foot"></div>
+</section>
+
+<section id="cam" class="screen" style="background:#000">
+  <div id="camStage">
+    <video id="camV" playsinline muted autoplay></video>
+    <canvas id="camO"></canvas>
+    <div id="camFlash"></div>
+    <div class="camTop"><button class="camB" id="camClose">&#10005;</button><div id="camHint"></div><button class="camB" id="camTorch">فلاش</button><button class="camB" id="camAuto">تلقائي</button></div>
+  </div>
+  <div class="camBar">
+    <div id="camModes"><button data-m="doc">مستند</button><button data-m="photo">صورة</button></div>
+    <div class="camRow"><button class="camB" id="camGal">المعرض</button><button id="camShut" aria-label="تصوير"></button><button class="camB" id="camDone">تم</button></div>
+  </div>
 </section>
 
 <div id="sheet" class="overlay"><div class="sheetBox"></div></div>
@@ -221,7 +258,7 @@ function renderHome(){
 $('#search').oninput=renderHome;
 let selMode=false;const selSet=new Set();
 function updSelBar(){$('#sbDel').textContent='حذف ('+selSet.size+')';$('#sbMove').textContent='نقل ('+selSet.size+')'}
-function setSelMode(on){selMode=on;selSet.clear();$('#selBar').classList.toggle('show',on);$('#newBtn').style.display=on?'none':'';updSelBar();renderHome()}
+function setSelMode(on){selMode=on;selSet.clear();$('#selBar').classList.toggle('show',on);$('#newBtn').style.display=on?'none':'';$('#camFab').style.display=on?'none':'';updSelBar();renderHome()}
 $('#sbNo').onclick=()=>setSelMode(false);
 $('#sbAll').onclick=()=>{const q=$('#search').value.trim();projects.filter(p=>inFolder(p,curFolder)&&(!q||p.name.includes(q))).forEach(p=>selSet.add(p.id));updSelBar();renderHome()};
 $('#sbDel').onclick=async()=>{if(!selSet.size){toast('لم تحدد أي عمل');return}
@@ -331,7 +368,7 @@ $('#edMenu').onclick=async()=>{const k=await menu('خيارات',[{t:'إضافة
   if(k==='img')$('#fileIn').click();
   if(k==='txt')addText();
   if(k==='pdf')openPdfPicker();
-  if(k==='scan')scanFlow('current');
+  if(k==='scan')openCamera('doc','current');
   if(k==='col')collageFlow(true);
   if(k==='paper')openPaper('change');
   if(k==='save')exportImage();
@@ -613,7 +650,7 @@ function renderPanel(){
   if(!el){pn.innerHTML=`<div class="grid3">${btn('bAddImg','+ صورة','primary')}${btn('bAddCam','+ من الكاميرا','primary')}${btn('bAddTxt','+ نص')}${btn('bAddPdf','+ من PDF')}${btn('bPaper','حجم الورقة')}${btn('bOrient',P&&P.landscape?'عمودي':'أفقي')}</div>
     <div class="hint">${P&&P.elements.length?'اضغط على صورة أو نص لتحديده • اسحب للتحريك • بإصبعين للتكبير والتدوير':'ابدأ بإضافة صورة إلى الورقة'}</div>`;
     $('#bAddImg').onclick=()=>$('#fileIn').click();$('#bAddTxt').onclick=()=>addText();
-    $('#bAddCam').onclick=async()=>{const f=await pickFiles({capture:true});if(!f.length)return;busy(true,'جاري إضافة الصورة...');try{await addImageFile(f[0],0)}catch(e){toast('تعذر فتح الصورة')}busy(false);renderPanel();changed(true)};$('#bAddPdf').onclick=openPdfPicker;$('#bPaper').onclick=()=>openPaper('change');
+    $('#bAddCam').onclick=()=>openCamera('photo','current');$('#bAddPdf').onclick=openPdfPicker;$('#bPaper').onclick=()=>openPaper('change');
     $('#bOrient').onclick=()=>{P.landscape=!P.landscape;updateHeader();fitView();renderPanel();changed(true)};return}
   if(el.type==='img'){
     if(panelMode==='crop'&&crop)return renderCrop();
@@ -838,6 +875,7 @@ window.onAndroidBack=()=>{
   if(act==='editor'){if(crop){cancelCrop();return true}if(panelMode!=='main'){panelMode='main';renderPanel();return true}if(sel){sel=null;renderPanel();draw();return true}leaveEditor();return true}
   if(act==='paper'){$('#paperBack').onclick();return true}
   if(act==='scan'){$('#scBack').onclick();return true}
+  if(act==='cam'){$('#camClose').onclick();return true}
   return false};
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&P)saveNow(false)});
 new ResizeObserver(()=>{if(P&&document.querySelector('#editor.active'))resizeCanvas()}).observe($('#stage'));
@@ -974,90 +1012,305 @@ async function collageFlow(inEd){
   for(let i=0;i<files.length;i++){try{await addImageFile(files[i],i)}catch(e){}}
   applyCollage(L);busy(false);sel=null;renderPanel();changed(true)}
 
-/* ===== مسح المستندات ===== */
-let SC=null;const scCv=$('#scCv');let scView={s:1,ox:0,oy:0},scDrag=-1;
-async function scanFlow(target){
-  const how=await menu('مسح مستند',[{t:'التقاط بالكاميرا',k:'cam'},{t:'اختيار صورة من المعرض',k:'gal'}]);if(!how)return;
-  const files=await pickFiles({capture:how==='cam'});if(!files.length)return;
-  busy(true,'جاري تحليل الصورة...');let img;try{img=await loadImg(await readFile(files[0]))}catch(e){busy(false);toast('تعذر فتح الصورة');return}
-  const src=canvasOf(img,3000);SC={src,target,step:'corners',filter:'enh',out:null,q:null};
-  SC.q=detectDoc(src)||fullQuad(src);busy(false);show('scan');renderScanPanel();requestAnimationFrame(drawScan);
-  if(!SC.auto)toast('لم تُكتشف حواف الورقة تلقائياً، اسحب الزوايا يدوياً')}
-function fullQuad(c){const m=Math.round(Math.min(c.width,c.height)*.03);return [{x:m,y:m},{x:c.width-m,y:m},{x:c.width-m,y:c.height-m},{x:m,y:c.height-m}]}
-function detectDoc(src){SC&&(SC.auto=false);const k=Math.min(1,420/Math.max(src.width,src.height));const w=Math.round(src.width*k),h=Math.round(src.height*k);
-  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});x.filter='blur(2px)';x.drawImage(src,0,0,w,h);
-  const d=x.getImageData(0,0,w,h).data;const g=new Uint8Array(w*h),hist=new Uint32Array(256);
-  for(let i=0;i<w*h;i++){const v=(d[i*4]*.299+d[i*4+1]*.587+d[i*4+2]*.114)|0;g[i]=v;hist[v]++}
-  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];let sB=0,wB=0,best=0,t=128;const N=w*h;   // عتبة Otsu
-  for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=N-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF;const v=wB*wF*(mB-mF)*(mB-mF);if(v>best){best=v;t=i}}
-  const lab=new Int32Array(N).fill(-1);let bestC=null;const st=new Int32Array(N);
-  for(let s=0;s<N;s++){if(g[s]<=t||lab[s]!==-1)continue;let top=0,n=0,a=1e9,b=-1e9,cc=1e9,dd=-1e9,P1,P2,P3,P4;st[top++]=s;lab[s]=s;
-    while(top){const p=st[--top];n++;const px=p%w,py=(p/w)|0;
-      if(px+py<a){a=px+py;P1=[px,py]}if(px+py>b){b=px+py;P3=[px,py]}if(px-py>dd){dd=px-py;P2=[px,py]}if(px-py<cc){cc=px-py;P4=[px,py]}
-      for(const q of [p-1,p+1,p-w,p+w]){if(q<0||q>=N)continue;if((q===p-1&&px===0)||(q===p+1&&px===w-1))continue;if(g[q]>t&&lab[q]===-1){lab[q]=s;st[top++]=q}}}
-    if(!bestC||n>bestC.n)bestC={n,P1,P2,P3,P4}}
-  if(!bestC||bestC.n<N*.12||bestC.n>N*.97)return null;
-  if(SC)SC.auto=true;return [bestC.P1,bestC.P2,bestC.P3,bestC.P4].map(p=>({x:p[0]/k,y:p[1]/k}))}
-function drawScan(){if(!SC)return;const st=$('#scStage');const W=st.clientWidth,H=st.clientHeight,dpr=devicePixelRatio||1;
-  scCv.width=W*dpr;scCv.height=H*dpr;const x=scCv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,W,H);
-  const img=SC.step==='filter'?SC.out:SC.src;const m=24;const s=Math.min((W-2*m)/img.width,(H-2*m)/img.height);scView={s,ox:(W-img.width*s)/2,oy:(H-img.height*s)/2};
-  x.drawImage(img,scView.ox,scView.oy,img.width*s,img.height*s);if(SC.step==='filter')return;
-  const p=SC.q.map(q=>({x:scView.ox+q.x*s,y:scView.oy+q.y*s}));
-  x.fillStyle='rgba(245,165,36,.18)';x.strokeStyle='#f5a524';x.lineWidth=2.5;x.beginPath();p.forEach((q,i)=>i?x.lineTo(q.x,q.y):x.moveTo(q.x,q.y));x.closePath();x.fill();x.stroke();
-  p.forEach((q,i)=>{x.beginPath();x.arc(q.x,q.y,15,0,Math.PI*2);x.fillStyle=i===scDrag?'#2dd4bf':'rgba(245,165,36,.9)';x.fill();x.lineWidth=2;x.strokeStyle='#fff';x.stroke()})}
-scCv.addEventListener('pointerdown',e=>{if(!SC||SC.step!=='corners')return;const r=scCv.getBoundingClientRect();const px=e.clientX-r.left,py=e.clientY-r.top;
-  let bi=-1,bd=45;SC.q.forEach((q,i)=>{const d=Math.hypot(scView.ox+q.x*scView.s-px,scView.oy+q.y*scView.s-py);if(d<bd){bd=d;bi=i}});
-  scDrag=bi;if(bi>=0)scCv.setPointerCapture(e.pointerId);drawScan()});
-scCv.addEventListener('pointermove',e=>{if(scDrag<0)return;const r=scCv.getBoundingClientRect();
-  SC.q[scDrag]={x:Math.min(SC.src.width,Math.max(0,(e.clientX-r.left-scView.ox)/scView.s)),y:Math.min(SC.src.height,Math.max(0,(e.clientY-r.top-scView.oy)/scView.s))};drawScan()});
-const scUp=()=>{scDrag=-1;drawScan()};scCv.addEventListener('pointerup',scUp);scCv.addEventListener('pointercancel',scUp);
-new ResizeObserver(()=>{if(SC&&document.querySelector('#scan.active'))drawScan()}).observe($('#scStage'));
+/* كشف حواف الورقة: Canny + أغلفة محدبة + منطقة لونية، ثم تنقيح كل ضلع بخط مستقيم */
+function detectQuad(rgba,w,h){
+  const N=w*h,g=new Float32Array(N);
+  for(let i=0;i<N;i++)g[i]=rgba[i*4]*.299+rgba[i*4+1]*.587+rgba[i*4+2]*.114;
+  const blur=(src)=>{const k=[1,4,6,4,1],t=new Float32Array(N),o=new Float32Array(N);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){let s=0;for(let j=-2;j<=2;j++){const xx=Math.min(w-1,Math.max(0,x+j));s+=src[y*w+xx]*k[j+2]}t[y*w+x]=s/16}
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){let s=0;for(let j=-2;j<=2;j++){const yy=Math.min(h-1,Math.max(0,y+j));s+=t[yy*w+x]*k[j+2]}o[y*w+x]=s/16}return o};
+  const b=blur(blur(g));
+  const mag=new Float32Array(N),dir=new Uint8Array(N);
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x;
+    const gx=-b[i-w-1]-2*b[i-1]-b[i+w-1]+b[i-w+1]+2*b[i+1]+b[i+w+1],gy=-b[i-w-1]-2*b[i-w]-b[i-w+1]+b[i+w-1]+2*b[i+w]+b[i+w+1];
+    mag[i]=Math.hypot(gx,gy);let a=Math.atan2(gy,gx)*180/Math.PI;if(a<0)a+=180;dir[i]=a<22.5||a>=157.5?0:a<67.5?1:a<112.5?2:3}
+  // عتبات تلقائية من توزيع شدة التدرج
+  const sorted=Float32Array.from(mag).sort();const hi0=Math.max(12,sorted[Math.floor(N*.92)]);const cands=[];const st=new Int32Array(N);let top=0;
+  for(const [hi,lo] of [[hi0,hi0*.45],[hi0*.4,hi0*.18]]){
+  const nms=new Uint8Array(N);
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x,m=mag[i];if(m<lo)continue;let a,c;
+    switch(dir[i]){case 0:a=mag[i-1];c=mag[i+1];break;case 1:a=mag[i-w-1];c=mag[i+w+1];break;case 2:a=mag[i-w];c=mag[i+w];break;default:a=mag[i-w+1];c=mag[i+w-1]}
+    if(m>=a&&m>=c)nms[i]=m>=hi?2:1}
+  const edge=new Uint8Array(N);top=0;
+  for(let i=0;i<N;i++)if(nms[i]===2&&!edge[i]){edge[i]=1;st[top++]=i;
+    while(top){const p=st[--top];const px=p%w;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const q=p+dy*w+dx;if(q<0||q>=N||(px+dx)<0||(px+dx)>=w)continue;if(nms[q]&&!edge[q]){edge[q]=1;st[top++]=q}}}}
+  const dil=new Uint8Array(N);   // توسيع بسيط لسد الفجوات
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x;if(edge[i]){dil[i]=dil[i-1]=dil[i+1]=dil[i-w]=dil[i+w]=1}}
+
+  const lab=new Int32Array(N);let L=0;
+  for(let s=0;s<N;s++){if(!dil[s]||lab[s])continue;L++;const pts=[];st[0]=s;top=1;lab[s]=L;
+    while(top){const p=st[--top];pts.push(p);const px=p%w;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const q=p+dy*w+dx;if(q<0||q>=N||(px+dx)<0||(px+dx)>=w)continue;if(dil[q]&&!lab[q]){lab[q]=L;st[top++]=q}}}
+    if(pts.length>=Math.max(40,(w+h)*.15))cands.push(pts)}
+  }
+  const lo=hi0*.18;
+  // منطقة لونية: الورقة تختلف عن لون إطار الصورة
+  const bd=[];const m=Math.max(2,Math.round(Math.min(w,h)*.03));
+  for(let y=0;y<h;y+=2)for(let x=0;x<w;x+=2)if(x<m||y<m||x>=w-m||y>=h-m)bd.push(y*w+x);
+  const med=[0,1,2].map(c=>{const v=bd.map(i=>rgba[i*4+c]).sort((a,b)=>a-b);return v[v.length>>1]});
+  const dmap=new Uint8Array(N);for(let i=0;i<N;i++){const dr=rgba[i*4]-med[0],dg=rgba[i*4+1]-med[1],db=rgba[i*4+2]-med[2];dmap[i]=Math.min(255,Math.sqrt(dr*dr+dg*dg+db*db))}
+  const t0=otsu(dmap);const seen=new Set();
+  for(const t of [t0,t0*.6,t0*.4,t0*.25]){const tt=Math.round(t);if(tt<10||seen.has(tt))continue;seen.add(tt);
+    const mk=new Uint8Array(N);for(let i=0;i<N;i++)mk[i]=dmap[i]>tt?1:0;
+    const lab2=new Int32Array(N);let best=null;let L2=0;
+    for(let s=0;s<N;s++){if(!mk[s]||lab2[s])continue;L2++;const pts=[];st[0]=s;top=1;lab2[s]=L2;
+      while(top){const p=st[--top];pts.push(p);const px=p%w;for(const q of [p-1,p+1,p-w,p+w]){if(q<0||q>=N)continue;if((q===p-1&&px===0)||(q===p+1&&px===w-1))continue;if(mk[q]&&!lab2[q]){lab2[q]=L2;st[top++]=q}}}
+      if(!best||pts.length>best.length)best=pts}
+    if(best&&best.length>N*.08&&best.length<N*.95)cands.push(best)}
+  let bestQ=null,bestS=0;
+  for(const pts of cands){const hull=convexHull(pts.map(p=>[p%w,(p/w)|0]));if(hull.length<4)continue;
+    const q=reduceTo4(hull);const a=polyArea(q)/(w*h);if(a<.1||a>.985)continue;
+    if(!goodAngles(q))continue;if(polyArea(hull)/polyArea(q)<.9)continue;
+    const sup=support(q,mag,w,h,lo);const s=sup*Math.sqrt(a);if(sup>.3&&s>bestS){bestS=s;bestQ=q}}
+  if(!bestQ)return null;
+  const r=refine(bestQ,mag,w,h);
+  return order(r||bestQ).map(p=>({x:p[0],y:p[1]}));
+}
+function otsu(d){const hist=new Uint32Array(256);for(const v of d)hist[v]++;const N=d.length;let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
+  let sB=0,wB=0,best=0,t=0;for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=N-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)*(mB-mF);if(v>best){best=v;t=i}}return t}
+function convexHull(P){P.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);const lo=[],up=[];
+  for(const p of P){while(lo.length>=2&&cr(lo[lo.length-2],lo[lo.length-1],p)<=0)lo.pop();lo.push(p)}
+  for(let i=P.length-1;i>=0;i--){const p=P[i];while(up.length>=2&&cr(up[up.length-2],up[up.length-1],p)<=0)up.pop();up.push(p)}
+  up.pop();lo.pop();return lo.concat(up)}
+function polyArea(q){let s=0;for(let i=0;i<q.length;i++){const a=q[i],b=q[(i+1)%q.length];s+=a[0]*b[1]-b[0]*a[1]}return Math.abs(s)/2}
+function reduceTo4(hull){const q=hull.slice();const tri=(a,b,c)=>Math.abs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]))/2;
+  while(q.length>4){let mi=0,mv=1e18;for(let i=0;i<q.length;i++){const v=tri(q[(i-1+q.length)%q.length],q[i],q[(i+1)%q.length]);if(v<mv){mv=v;mi=i}}q.splice(mi,1)}return q}
+function goodAngles(q){for(let i=0;i<4;i++){const a=q[(i+3)%4],b=q[i],c=q[(i+1)%4];const v1=[a[0]-b[0],a[1]-b[1]],v2=[c[0]-b[0],c[1]-b[1]];
+  const cos=(v1[0]*v2[0]+v1[1]*v2[1])/(Math.hypot(...v1)*Math.hypot(...v2)+1e-9);const ang=Math.acos(Math.max(-1,Math.min(1,cos)))*180/Math.PI;if(ang<40||ang>140)return false}return true}
+function support(q,mag,w,h,lo){let tot=0,minS=1;for(let i=0;i<4;i++){const a=q[i],b=q[(i+1)%4];let hit=0,n=0;
+  for(let k=1;k<40;k++){const x=a[0]+(b[0]-a[0])*k/40,y=a[1]+(b[1]-a[1])*k/40;n++;let ok=false;
+    for(let dy=-2;dy<=2&&!ok;dy++)for(let dx=-2;dx<=2&&!ok;dx++){const xx=Math.round(x+dx),yy=Math.round(y+dy);if(xx>=0&&yy>=0&&xx<w&&yy<h&&mag[yy*w+xx]>lo)ok=true}if(ok)hit++}
+  const s=hit/n;tot+=s;minS=Math.min(minS,s)}return tot/4*.6+minS*.4}
+function refine(q,mag,w,h){const lines=[];const R=Math.max(4,Math.round(Math.min(w,h)*.025));
+  for(let i=0;i<4;i++){const a=q[i],b=q[(i+1)%4];const dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);const nx=-dy/len,ny=dx/len;const pts=[];
+    for(let k=2;k<58;k++){const x=a[0]+dx*k/60,y=a[1]+dy*k/60;let bm=0,bp=null;
+      // نبحث من داخل الورقة إلى خارجها ونأخذ أول حافة قوية، فلا يخدعنا ظل الورقة على الطاولة
+      const prof=[];for(let r=R;r>=-R;r--){const xx=Math.round(x+nx*r),yy=Math.round(y+ny*r);const ok=xx>=1&&yy>=1&&xx<w-1&&yy<h-1;const m=ok?mag[yy*w+xx]:0;prof.push([m,xx,yy]);if(m>bm)bm=m}
+      for(let j=1;j<prof.length-1&&bm>0;j++){const m=prof[j][0];if(m>=bm*.45&&m>=prof[j-1][0]&&m>=prof[j+1][0]){bp=[prof[j][1],prof[j][2]];break}}
+      if(bp)pts.push(bp)}
+    if(pts.length<10)return null;let ln=fitLine(pts);
+    for(let it=0;it<2;it++){const keep=pts.filter(p=>Math.abs(ln.a*p[0]+ln.b*p[1]+ln.c)<1.8);if(keep.length<8)break;ln=fitLine(keep)}
+    lines.push(ln)}
+  const out=[];for(let i=0;i<4;i++){const p=inter(lines[(i+3)%4],lines[i]);if(!p)return null;
+    if(Math.hypot(p[0]-q[i][0],p[1]-q[i][1])>Math.hypot(w,h)*.08)return null;out.push([Math.min(w-1,Math.max(0,p[0])),Math.min(h-1,Math.max(0,p[1]))])}
+  return out}
+function fitLine(P){let mx=0,my=0;for(const p of P){mx+=p[0];my+=p[1]}mx/=P.length;my/=P.length;let sxx=0,syy=0,sxy=0;
+  for(const p of P){const dx=p[0]-mx,dy=p[1]-my;sxx+=dx*dx;syy+=dy*dy;sxy+=dx*dy}const th=.5*Math.atan2(2*sxy,sxx-syy);const ux=Math.cos(th),uy=Math.sin(th);
+  const a=-uy,b=ux;return {a,b,c:-(a*mx+b*my)}}
+function inter(l1,l2){const d=l1.a*l2.b-l2.a*l1.b;if(Math.abs(d)<1e-9)return null;return [(l1.b*l2.c-l2.b*l1.c)/d,(l2.a*l1.c-l1.a*l2.c)/d]}
+function order(q){const cx=q.reduce((s,p)=>s+p[0],0)/4,cy=q.reduce((s,p)=>s+p[1],0)/4;const s=q.slice().sort((a,b)=>Math.atan2(a[1]-cy,a[0]-cx)-Math.atan2(b[1]-cy,b[0]-cx));
+  let k=0;for(let i=1;i<4;i++)if(s[i][0]+s[i][1]<s[k][0]+s[k][1])k=i;return [0,1,2,3].map(i=>s[(k+i)%4])}
+/* ===== ماسح المستندات: كاميرا حية + مراجعة متعددة الصفحات + تصدير ===== */
+const DETECT_FNS=[detectQuad,otsu,convexHull,polyArea,reduceTo4,goodAngles,support,refine,fitLine,inter,order];
+let detW=null;
+function detector(){if(detW)return detW;
+  const local={run:async c=>{const d=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.width,c.height);return detectQuad(d.data,c.width,c.height)}};
+  try{const src=DETECT_FNS.map(f=>f.toString()).join('\n')+'\nonmessage=e=>{const {id,buf,w,h}=e.data;let q=null;try{q=detectQuad(new Uint8ClampedArray(buf),w,h)}catch(err){}postMessage({id,q})}';
+    const wk=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));const pend=new Map();let n=0;
+    wk.onmessage=e=>{const r=pend.get(e.data.id);if(r){pend.delete(e.data.id);r(e.data.q)}};
+    wk.onerror=()=>{detW=local};
+    detW={run:c=>new Promise(res=>{const d=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,c.width,c.height);const id=++n;pend.set(id,res);
+      setTimeout(()=>{if(pend.has(id)){pend.delete(id);res(null)}},4000);wk.postMessage({id,buf:d.data.buffer,w:c.width,h:c.height},[d.data.buffer])})}}
+  catch(e){detW=local}return detW}
+async function detectOn(src,sw,sh,max){const k=Math.min(1,max/Math.max(sw,sh));const c=document.createElement('canvas');c.width=Math.max(1,Math.round(sw*k));c.height=Math.max(1,Math.round(sh*k));
+  c.getContext('2d').drawImage(src,0,0,c.width,c.height);const q=await detector().run(c);return q?q.map(p=>({x:p.x/k,y:p.y/k})):null}
+function fullQuad(c){const W=c.width||c.w,H=c.height||c.h;const m=Math.round(Math.min(W,H)*.03);return [{x:m,y:m},{x:W-m,y:m},{x:W-m,y:H-m},{x:m,y:H-m}]}
+const toBlob=(c,q)=>new Promise(r=>c.toBlob(r,'image/jpeg',q));
+async function blobCanvas(b,max){const bmp=await createImageBitmap(b);const k=max?Math.min(1,max/Math.max(bmp.width,bmp.height)):1;const c=document.createElement('canvas');
+  c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close&&bmp.close();return c}
+function newPage(blob,w,h,q){return {id:uid(),blob,w,h,q,rot:0,filter:'magic',out:null,thumb:null}}
+
+/* ---------- الكاميرا ---------- */
+let CAM=null;const camV=$('#camV'),camO=$('#camO');
+function pref(k,d){try{const v=localStorage.getItem(k);return v===null?d:v==='1'}catch(e){return d}}
+function setPref(k,v){try{localStorage.setItem(k,v?'1':'0')}catch(e){}}
+async function openCamera(mode,target,pages){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){toast('الكاميرا غير مدعومة على هذا الجهاز');return}
+  if(HAS_ANDROID){const r=await callDirect(()=>Android.ensureCamera(),120000);if(!r.ok){toast('يلزم السماح للتطبيق باستخدام الكاميرا');return}}
+  let stream;
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}})}
+  catch(e){try{stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}catch(e2){toast('تعذر فتح الكاميرا');return}}
+  const track=stream.getVideoTracks()[0];let torchOk=false;try{torchOk=!!(track.getCapabilities&&track.getCapabilities().torch)}catch(e){}
+  CAM={stream,track,mode,target,pages:pages||[],auto:pref('pp_auto',true),torch:false,torchOk,q:null,disp:null,stable:0,cool:0,busy:false,shooting:false};
+  camV.srcObject=stream;try{await camV.play()}catch(e){}
+  show('cam');renderCam();camTick();requestAnimationFrame(camDraw)}
+function closeCamera(){if(!CAM)return;try{CAM.stream.getTracks().forEach(t=>t.stop())}catch(e){}camV.srcObject=null;const c=CAM;CAM=null;return c}
+function qDist(a,b,W,H){const d=Math.hypot(W,H);let m=0;for(let i=0;i<4;i++)m=Math.max(m,Math.hypot(a[i].x-b[i].x,a[i].y-b[i].y));return m/d}
+async function camTick(){if(!CAM)return;
+  if(CAM.mode==='doc'&&camV.videoWidth&&!CAM.busy&&!CAM.shooting){CAM.busy=true;
+    const q=await detectOn(camV,camV.videoWidth,camV.videoHeight,320);if(!CAM)return;CAM.busy=false;
+    if(q){CAM.stable=CAM.q&&qDist(q,CAM.q,camV.videoWidth,camV.videoHeight)<.012?CAM.stable+1:0;CAM.q=q;
+      if(CAM.lastQ&&qDist(q,CAM.lastQ,camV.videoWidth,camV.videoHeight)>.08)CAM.lastQ=null}   // صفحة جديدة أو تحركت الورقة
+    else{CAM.q=null;CAM.stable=0;CAM.lastQ=null}
+    if(CAM.auto&&CAM.stable>=5&&!CAM.lastQ&&Date.now()>CAM.cool)camShoot();
+    camHint()}
+  setTimeout(camTick,140)}
+function camHint(){const h=$('#camHint');if(!CAM)return;
+  h.textContent=CAM.mode==='photo'?'اضغط زر التصوير':!CAM.q?(CAM.pages.length?'ضع الصفحة التالية':'وجّه الكاميرا نحو الورقة'):CAM.lastQ&&CAM.auto?'تم الالتقاط، ضع الصفحة التالية':CAM.auto?(CAM.stable>=2?'ثبّت الهاتف... سيُلتقط تلقائياً':'تم اكتشاف الورقة'):'تم اكتشاف الورقة، اضغط للتصوير'}
+function camRect(){const W=camO.clientWidth,H=camO.clientHeight,vw=camV.videoWidth||1,vh=camV.videoHeight||1;const s=Math.min(W/vw,H/vh);return {s,ox:(W-vw*s)/2,oy:(H-vh*s)/2,W,H}}
+function camDraw(){if(!CAM)return;const r=camRect(),dpr=devicePixelRatio||1;if(camO.width!==Math.round(r.W*dpr)){camO.width=Math.round(r.W*dpr);camO.height=Math.round(r.H*dpr)}
+  const x=camO.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,r.W,r.H);
+  if(CAM.mode==='doc'&&CAM.q){if(!CAM.disp)CAM.disp=CAM.q.map(p=>({...p}));CAM.disp=CAM.disp.map((p,i)=>({x:p.x+(CAM.q[i].x-p.x)*.35,y:p.y+(CAM.q[i].y-p.y)*.35}));
+    const pp=CAM.disp.map(p=>({x:r.ox+p.x*r.s,y:r.oy+p.y*r.s}));const ready=Math.min(1,CAM.stable/5);
+    x.fillStyle=`rgba(45,212,191,${.12+ready*.22})`;x.strokeStyle=ready>=1?'#2dd4bf':'#f5a524';x.lineWidth=3;x.lineJoin='round';
+    x.beginPath();pp.forEach((p,i)=>i?x.lineTo(p.x,p.y):x.moveTo(p.x,p.y));x.closePath();x.fill();x.stroke();
+    pp.forEach(p=>{x.beginPath();x.arc(p.x,p.y,6,0,Math.PI*2);x.fillStyle='#fff';x.fill()})}
+  else if(CAM.mode==='doc')CAM.disp=null;
+  requestAnimationFrame(camDraw)}
+async function grabFrame(){let bmp=null;
+  if(window.ImageCapture&&CAM.track){try{bmp=await createImageBitmap(await new ImageCapture(CAM.track).takePhoto())}catch(e){bmp=null}}
+  const W=bmp?bmp.width:camV.videoWidth,H=bmp?bmp.height:camV.videoHeight;const k=Math.min(1,3000/Math.max(W,H));
+  const c=document.createElement('canvas');c.width=Math.round(W*k);c.height=Math.round(H*k);c.getContext('2d').drawImage(bmp||camV,0,0,c.width,c.height);if(bmp&&bmp.close)bmp.close();return c}
+async function camShoot(){if(!CAM||CAM.shooting)return;CAM.shooting=true;CAM.cool=Date.now()+2500;CAM.stable=0;
+  const fl=$('#camFlash');fl.style.opacity='.85';setTimeout(()=>fl.style.opacity='0',120);
+  const vw=camV.videoWidth,vh=camV.videoHeight,pq=CAM.q;CAM.lastQ=pq;
+  let src;try{src=await grabFrame()}catch(e){CAM&&(CAM.shooting=false);toast('تعذر الالتقاط');return}
+  if(!CAM)return;
+  if(CAM.mode==='photo'){const blob=await toBlob(src,.93);const c=closeCamera();photoTaken(blob,c.target);return}
+  let q=await detectOn(src,src.width,src.height,420);
+  if(!q&&pq&&Math.abs(vw/vh-src.width/src.height)<.02)q=pq.map(p=>({x:p.x*src.width/vw,y:p.y*src.height/vh}));
+  if(!CAM)return;CAM.pages.push(newPage(await toBlob(src,.92),src.width,src.height,q||fullQuad(src)));CAM.shooting=false;renderCam()}
+function photoTaken(blob,target){const url=URL.createObjectURL(blob);
+  if(target==='current'&&P){show('editor');addSharedToCurrent({images:[url],text:''})}
+  else{pendingShare={images:[url],text:''};paperSel=0;paperOrient='p';openPaper('new');toast('اختر حجم الورقة للصورة')}}
+async function camGallery(){const files=await pickFiles({multiple:true});if(!files.length||!CAM)return;busy(true,'جاري تحليل الصور...');
+  for(const f of files){try{const c=await blobCanvas(f,3000);const q=await detectOn(c,c.width,c.height,420);CAM.pages.push(newPage(await toBlob(c,.92),c.width,c.height,q||fullQuad(c)))}catch(e){}}
+  busy(false);renderCam();if(CAM.pages.length)camDone()}
+function camDone(){const c=closeCamera();if(!c)return;if(!c.pages.length){show(c.target==='current'&&P?'editor':'home');return}openReview(c.pages,c.target)}
+function renderCam(){if(!CAM)return;const doc=CAM.mode==='doc',n=CAM.pages.length;
+  document.querySelectorAll('#camModes button').forEach(b=>b.classList.toggle('on',b.dataset.m===CAM.mode));
+  $('#camAuto').style.visibility=doc?'visible':'hidden';$('#camAuto').classList.toggle('on',CAM.auto);
+  $('#camTorch').style.visibility=CAM.torchOk?'visible':'hidden';$('#camTorch').classList.toggle('on',CAM.torch);
+  $('#camDone').style.visibility=doc&&n?'visible':'hidden';$('#camDone').textContent=n?'تم ('+n+')':'تم';
+  $('#camGal').style.visibility=doc?'visible':'hidden';camHint()}
+document.querySelectorAll('#camModes button').forEach(b=>b.onclick=()=>{if(!CAM)return;if(b.dataset.m==='photo'&&CAM.pages.length){toast('أنهِ المستند الحالي أولاً بزر "تم"');return}CAM.mode=b.dataset.m;CAM.q=null;CAM.stable=0;renderCam()});
+$('#camShut').onclick=camShoot;$('#camDone').onclick=camDone;$('#camGal').onclick=camGallery;
+$('#camClose').onclick=()=>{const c=closeCamera();if(c&&c.pages.length){openReview(c.pages,c.target);return}show(c&&c.target==='current'&&P?'editor':'home')};
+$('#camAuto').onclick=()=>{CAM.auto=!CAM.auto;setPref('pp_auto',CAM.auto);CAM.stable=0;renderCam();toast(CAM.auto?'الالتقاط التلقائي مفعّل':'الالتقاط التلقائي متوقف')};
+$('#camTorch').onclick=async()=>{try{CAM.torch=!CAM.torch;await CAM.track.applyConstraints({advanced:[{torch:CAM.torch}]})}catch(e){CAM.torch=false;toast('الفلاش غير متاح')}renderCam()};
+$('#camFab').onclick=()=>openCamera('doc','new');
+
+/* ---------- المعالجة ---------- */
 function homography(dst,src){const A=[],B=[];for(let i=0;i<4;i++){const {x,y}=dst[i],{x:u,y:v}=src[i];A.push([x,y,1,0,0,0,-u*x,-u*y]);B.push(u);A.push([0,0,0,x,y,1,-v*x,-v*y]);B.push(v)}
   for(let c=0;c<8;c++){let p=c;for(let r=c+1;r<8;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;[A[c],A[p]]=[A[p],A[c]];[B[c],B[p]]=[B[p],B[c]];
     for(let r=0;r<8;r++){if(r===c)continue;const f=A[r][c]/A[c][c];for(let k=c;k<8;k++)A[r][k]-=f*A[c][k];B[r]-=f*B[c]}}
   return B.map((b,i)=>b/A[i][i])}
-function warp(){const q=SC.q,L=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);let ow=(L(q[0],q[1])+L(q[3],q[2]))/2,oh=(L(q[0],q[3])+L(q[1],q[2]))/2;
-  const k=Math.min(2400/Math.max(ow,oh),1.6);ow=Math.round(ow*k);oh=Math.round(oh*k);
-  const h=homography([{x:0,y:0},{x:ow,y:0},{x:ow,y:oh},{x:0,y:oh}],q);const S=SC.src,sw=S.width,sh=S.height;
+function warp(S,q){const L=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);let ow=(L(q[0],q[1])+L(q[3],q[2]))/2,oh=(L(q[0],q[3])+L(q[1],q[2]))/2;
+  const k=Math.min(2400/Math.max(ow,oh),1.6);ow=Math.max(8,Math.round(ow*k));oh=Math.max(8,Math.round(oh*k));
+  const h=homography([{x:0,y:0},{x:ow,y:0},{x:ow,y:oh},{x:0,y:oh}],q);const sw=S.width,sh=S.height;
   const sd=S.getContext('2d',{willReadFrequently:true}).getImageData(0,0,sw,sh).data;const out=document.createElement('canvas');out.width=ow;out.height=oh;
   const ox=out.getContext('2d');const od=ox.createImageData(ow,oh),o=od.data;
   for(let y=0;y<oh;y++)for(let x=0;x<ow;x++){const z=h[6]*x+h[7]*y+1;let u=(h[0]*x+h[1]*y+h[2])/z,v=(h[3]*x+h[4]*y+h[5])/z;
     u=Math.min(sw-1.001,Math.max(0,u));v=Math.min(sh-1.001,Math.max(0,v));const x0=u|0,y0=v|0,fx=u-x0,fy=v-y0,i=(y*ow+x)*4,a=(y0*sw+x0)*4,b=a+4,c=a+sw*4,d=c+4;
     for(let ch=0;ch<3;ch++)o[i+ch]=(sd[a+ch]*(1-fx)+sd[b+ch]*fx)*(1-fy)+(sd[c+ch]*(1-fx)+sd[d+ch]*fx)*fy;o[i+3]=255}
   ox.putImageData(od,0,0);return out}
-function scanFilter(base,mode){const w=base.width,h=base.height;const out=document.createElement('canvas');out.width=w;out.height=h;const x=out.getContext('2d');x.drawImage(base,0,0);
+function rotCanvas(c,rot){rot=((rot%4)+4)%4;if(!rot)return c;const o=document.createElement('canvas');o.width=rot%2?c.height:c.width;o.height=rot%2?c.width:c.height;
+  const x=o.getContext('2d');x.translate(o.width/2,o.height/2);x.rotate(rot*Math.PI/2);x.drawImage(c,-c.width/2,-c.height/2);return o}
+function paperWhite(base){ // تقدير لون الورقة تحت النص (إغلاق مورفولوجي ثم تنعيم) لإزالة الظلال والإضاءة غير المتساوية
+  const w=base.width,h=base.height,sw=Math.max(4,Math.round(w/14)),sh=Math.max(4,Math.round(h/14));
+  const sm=document.createElement('canvas');sm.width=sw;sm.height=sh;const sx=sm.getContext('2d',{willReadFrequently:true});sx.drawImage(base,0,0,sw,sh);
+  const d=sx.getImageData(0,0,sw,sh),p=d.data;
+  for(let pass=0;pass<3;pass++){const s=new Uint8ClampedArray(p);
+    for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){const i=(y*sw+x)*4;for(let c=0;c<3;c++){let m=0;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const yy=Math.min(sh-1,Math.max(0,y+dy)),xx=Math.min(sw-1,Math.max(0,x+dx));const v=s[(yy*sw+xx)*4+c];if(v>m)m=v}p[i+c]=m}}}
+  sx.putImageData(d,0,0);const bg=document.createElement('canvas');bg.width=w;bg.height=h;const bx=bg.getContext('2d',{willReadFrequently:true});
+  bx.filter='blur(6px)';bx.imageSmoothingQuality='high';bx.drawImage(sm,0,0,w,h);return bx.getImageData(0,0,w,h).data}
+function scanFilter(base,mode){const w=base.width,h=base.height;const out=document.createElement('canvas');out.width=w;out.height=h;const x=out.getContext('2d',{willReadFrequently:true});x.drawImage(base,0,0);
   if(mode==='orig')return out;
-  const sm=document.createElement('canvas');sm.width=Math.max(1,w>>5);sm.height=Math.max(1,h>>5);const sx=sm.getContext('2d');sx.filter='blur(2px)';sx.drawImage(base,0,0,sm.width,sm.height);
-  const bg=document.createElement('canvas');bg.width=w;bg.height=h;const bx=bg.getContext('2d');bx.imageSmoothingQuality='high';bx.drawImage(sm,0,0,w,h);
-  const d=x.getImageData(0,0,w,h),p=d.data,b=bx.getImageData(0,0,w,h).data;   // تسوية الإضاءة: قسمة الصورة على خلفيتها
-  for(let i=0;i<p.length;i+=4){let r=Math.min(255,p[i]/Math.max(1,b[i])*245),g=Math.min(255,p[i+1]/Math.max(1,b[i+1])*245),bb=Math.min(255,p[i+2]/Math.max(1,b[i+2])*245);
-    if(mode!=='enh'){let y=.299*r+.587*g+.114*bb;if(mode==='bw')y=y>205?255:y<120?0:(y-120)/85*255;r=g=bb=y}
-    else{r=(r-128)*1.12+128;g=(g-128)*1.12+128;bb=(bb-128)*1.12+128}
+  const d=x.getImageData(0,0,w,h),p=d.data,b=paperWhite(base);
+  for(let i=0;i<p.length;i+=4){let r=Math.min(255,p[i]/Math.max(1,b[i])*250),g=Math.min(255,p[i+1]/Math.max(1,b[i+1])*250),bb=Math.min(255,p[i+2]/Math.max(1,b[i+2])*250);
+    const y=.299*r+.587*g+.114*bb;
+    if(mode==='bw'){const v=y>=205?255:y<=115?0:Math.pow((y-115)/90,1.4)*255;r=g=bb=v}
+    else if(mode==='gray'){const v=Math.min(255,Math.max(0,(y-128)*1.15+136));r=g=bb=v}
+    else{const sat=1.3,con=1.15;r=y+(r-y)*sat;g=y+(g-y)*sat;bb=y+(bb-y)*sat;r=(r-128)*con+136;g=(g-128)*con+136;bb=(bb-128)*con+136}
     p[i]=r;p[i+1]=g;p[i+2]=bb}
   x.putImageData(d,0,0);return out}
-function renderScanPanel(){const pn=$('#scPanel');
-  if(SC.step==='corners'){pn.innerHTML=`<div class="hint">اسحب النقاط الأربع إلى زوايا الورقة</div>
-    <div class="tools">${btn('scAuto','كشف تلقائي')}${btn('scFull','كامل الصورة')}${btn('scRot','تدوير 90°')}</div>
-    <button class="primary wide" id="scNext" style="margin-top:6px">متابعة</button>`;
-    $('#scAuto').onclick=()=>{const q=detectDoc(SC.src);if(q){SC.q=q;drawScan()}else toast('لم تُكتشف الحواف، اسحب الزوايا يدوياً')};
-    $('#scFull').onclick=()=>{SC.q=fullQuad(SC.src);drawScan()};
-    $('#scRot').onclick=()=>{const s=SC.src,c=document.createElement('canvas');c.width=s.height;c.height=s.width;const x=c.getContext('2d');x.translate(c.width,0);x.rotate(Math.PI/2);x.drawImage(s,0,0);
-      SC.q=SC.q.map(p=>({x:s.height-p.y,y:p.x}));SC.q=[SC.q[3],SC.q[0],SC.q[1],SC.q[2]];SC.src=c;drawScan()};
-    $('#scNext').onclick=async()=>{busy(true,'جاري تقويم الورقة...');await sleep(30);SC.warped=warp();SC.out=scanFilter(SC.warped,SC.filter);SC.step='filter';busy(false);renderScanPanel();drawScan()};return}
-  const F=[['enh','ألوان محسّنة'],['bw','أبيض وأسود'],['gray','رمادي'],['orig','الأصلي']];
-  pn.innerHTML=`<div class="tools">${F.map(f=>btn('f_'+f[0],f[1],'tog'+(SC.filter===f[0]?' on':''))).join('')}</div>
-    <div class="big2">${btn('scSave',SC.target==='current'?'إضافة إلى الورقة':'حفظ وفتح في المحرر','primary')}${btn('scBackC','تعديل الزوايا')}</div>`;
-  F.forEach(f=>$('#f_'+f[0]).onclick=async()=>{busy(true,'جاري التطبيق...');await sleep(20);SC.filter=f[0];SC.out=scanFilter(SC.warped,f[0]);busy(false);renderScanPanel();drawScan()});
-  $('#scBackC').onclick=()=>{SC.step='corners';renderScanPanel();drawScan()};
-  $('#scSave').onclick=scanSave}
-async function scanSave(){busy(true,'جاري الحفظ...');const o=SC.out;
-  const file=new File([await new Promise(r=>o.toBlob(r,'image/jpeg',.92))],'scan.jpg',{type:'image/jpeg'});
-  if(SC.target!=='current'||!P){const land=o.width>o.height;await newProject({n:'A4',w:210,h:297},land);P.name='مستند ممسوح '+new Date().toLocaleTimeString('ar-SY',{hour:'2-digit',minute:'2-digit'});updateHeader()}
-  const {w,h}=pageWH();const k=Math.min(w/o.width,h/o.height);
-  try{await addImageFile(file,0,{w:o.width*k,h:o.height*k})}catch(e){}
+async function processPage(p,keepView){const src=await blobCanvas(p.blob);const res=scanFilter(rotCanvas(warp(src,p.q),p.rot),p.filter);
+  p.out=await toBlob(res,.9);p.ow=res.width;p.oh=res.height;const k=150/Math.max(res.width,res.height);const t=document.createElement('canvas');
+  t.width=Math.round(res.width*k);t.height=Math.round(res.height*k);t.getContext('2d').drawImage(res,0,0,t.width,t.height);p.thumb=t.toDataURL('image/jpeg',.7);
+  return keepView?res:null}
+
+/* ---------- المراجعة ---------- */
+let SC=null;const scCv=$('#scCv');let scView={s:1,ox:0,oy:0},scDrag=null;
+async function openReview(pages,target){SC={pages,target,cur:0,mode:'view',view:null,edit:null};show('scan');
+  busy(true,'جاري تحسين الصفحات...');for(let i=0;i<pages.length;i++){$('#busyTxt').textContent=`جاري تحسين الصفحة ${i+1} من ${pages.length}`;await sleep(10);if(!pages[i].out)await processPage(pages[i])}
+  busy(false);await selectPage(0)}
+async function selectPage(i){if(!SC)return;SC.cur=Math.max(0,Math.min(SC.pages.length-1,i));SC.mode='view';const p=SC.pages[SC.cur];SC.view=p&&p.out?await blobCanvas(p.out):null;renderReview()}
+function renderReview(){if(!SC)return;const n=SC.pages.length;$('#scTitle').textContent='مستند • '+n+(n===1?' صفحة':' صفحات');
+  $('#scStrip').innerHTML=SC.pages.map((p,i)=>`<button class="scT ${i===SC.cur?'on':''}" data-i="${i}"><img src="${p.thumb||''}"><b>${i+1}</b></button>`).join('')+`<button class="scT add" id="scAdd">+<br><small>صفحة</small></button>`;
+  $('#scStrip').querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>selectPage(+b.dataset.i));$('#scAdd').onclick=()=>openCamera('doc',SC.target,SC.pages);
+  const pn=$('#scPanel');const p=SC.pages[SC.cur];
+  if(SC.mode==='edit'){pn.innerHTML=`<div class="hint">اسحب الزوايا أو منتصف الأضلاع إلى حواف الورقة</div>
+    <div class="grid3">${btn('seAuto','كشف تلقائي')}${btn('seFull','كامل الصورة')}${btn('seNo','إلغاء')}</div><button class="primary wide" id="seOk" style="margin-top:6px">تطبيق الحواف</button>`;
+    $('#seAuto').onclick=async()=>{busy(true,'جاري الكشف...');const q=await detectOn(SC.edit.src,SC.edit.src.width,SC.edit.src.height,420);busy(false);if(q){SC.edit.q=q;drawScan()}else toast('لم تُكتشف الحواف، اسحب الزوايا يدوياً')};
+    $('#seFull').onclick=()=>{SC.edit.q=fullQuad(SC.edit.src);drawScan()};
+    $('#seNo').onclick=()=>{SC.mode='view';SC.edit=null;renderReview()};
+    $('#seOk').onclick=async()=>{const k=SC.edit.k;p.q=SC.edit.q.map(c=>({x:c.x/k,y:c.y/k}));SC.edit=null;busy(true,'جاري التقويم...');await sleep(20);await processPage(p);busy(false);selectPage(SC.cur)};
+    drawScan();return}
+  const F=[['magic','سحري'],['bw','أبيض وأسود'],['gray','رمادي'],['orig','الأصلي']];
+  pn.innerHTML=`<div class="tools">${F.map(f=>btn('sf_'+f[0],f[1],'tog'+(p&&p.filter===f[0]?' on':''))).join('')}${btn('sfAll','للكل')}</div>
+    <div class="tools">${btn('spEdit','الحواف')}${btn('spRot','تدوير')}${btn('spPrev','نقل يمين')}${btn('spNext','نقل يسار')}${btn('spDel','حذف','danger')}</div>
+    <div class="grid3" style="margin-top:4px">${btn('exPdf','PDF','primary')}${btn('exImg','صور')}${btn('exShare','مشاركة')}${btn('exPrint','طباعة')}${btn('exArc','حفظ في الأرشيف')}${btn('exEd',SC.target==='current'?'إلى الورقة':'فتح في المحرر')}</div>`;
+  F.forEach(f=>$('#sf_'+f[0]).onclick=async()=>{p.filter=f[0];busy(true,'جاري التطبيق...');await sleep(20);await processPage(p);busy(false);selectPage(SC.cur)});
+  $('#sfAll').onclick=async()=>{busy(true,'جاري التطبيق على كل الصفحات...');for(const q of SC.pages)if(q.filter!==p.filter){q.filter=p.filter;await processPage(q)}busy(false);toast('تم تطبيق "'+F.find(f=>f[0]===p.filter)[1]+'" على كل الصفحات');renderReview()};
+  $('#spEdit').onclick=async()=>{busy(true,'جاري التحميل...');const src=await blobCanvas(p.blob,2400);const k=src.width/p.w;SC.edit={src,k,q:p.q.map(c=>({x:c.x*k,y:c.y*k}))};SC.mode='edit';busy(false);renderReview()};
+  $('#spRot').onclick=async()=>{p.rot=(p.rot+1)%4;busy(true,'جاري التدوير...');await sleep(20);await processPage(p);busy(false);selectPage(SC.cur)};
+  const mv=d=>{const i=SC.cur,j=i+d;if(j<0||j>=SC.pages.length)return;[SC.pages[i],SC.pages[j]]=[SC.pages[j],SC.pages[i]];SC.cur=j;renderReview()};
+  $('#spPrev').onclick=()=>mv(-1);$('#spNext').onclick=()=>mv(1);
+  $('#spDel').onclick=async()=>{if(!await confirmBox('حذف الصفحة '+(SC.cur+1)+'؟','حذف'))return;SC.pages.splice(SC.cur,1);if(!SC.pages.length){const t=SC.target;SC=null;show(t==='current'&&P?'editor':'home');return}selectPage(Math.min(SC.cur,SC.pages.length-1))};
+  $('#exPdf').onclick=async()=>{const k=await menu('تصدير PDF ('+SC.pages.length+' صفحة)',[{t:'حفظ في التنزيلات',k:'pdf-save'},{t:'مشاركة',k:'pdf-share'}]);if(k)exportDoc(k)};
+  $('#exImg').onclick=async()=>{const k=await menu('تصدير صور ('+SC.pages.length+')',[{t:'حفظ في المعرض',k:'img-save'},{t:'مشاركة',k:'img-share'}]);if(k)exportDoc(k)};
+  $('#exShare').onclick=async()=>{const k=await menu('مشاركة',[{t:'كملف PDF',k:'pdf-share'},{t:'كصور',k:'img-share'}]);if(k)exportDoc(k)};
+  $('#exPrint').onclick=()=>exportDoc('pdf-print');$('#exArc').onclick=docToArchive;$('#exEd').onclick=docToEditor;
+  drawScan()}
+function docName(){const d=new Date();return 'مستند '+d.toLocaleDateString('ar-SY',{month:'short',day:'numeric'})+' '+d.toLocaleTimeString('ar-SY',{hour:'2-digit',minute:'2-digit'})}
+function pageMm(p){const r=p.ow/p.oh,A=210/297;if(Math.abs(r-A)/A<.15)return [210,297];if(Math.abs(r-1/A)/(1/A)<.15)return [297,210];return r<1?[210,210/r]:[210*r,210]}
+function readBlob(b){return new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)})}
+async function exportDoc(action){
+  if(!HAS_ANDROID){for(const [i,p] of SC.pages.entries()){const a=document.createElement('a');a.href=URL.createObjectURL(p.out);a.download='page'+(i+1)+'.jpg';a.click()}return}
+  busy(true,'جاري تجهيز الملف...');const id=Android.docBegin();
+  for(const p of SC.pages){const [w,h]=pageMm(p);if(!Android.docAddPage(id,await readBlob(p.out),w,h)){busy(false);toast('تعذر تجهيز صفحة');return}}
+  const r=await callDirect(()=>Android.docFinish(id,docName(),action),180000);busy(false);
+  if(!r.ok){toast(r.msg);return}if(r.msg)toast(r.msg);if(r.pdf){PDF=r.pdf;pdfPrintDialog()}}
+async function docToArchive(){const name=docName();const f={id:uid(),name,created:Date.now()};await dbPut('folders',f);busy(true,'جاري الحفظ في الأرشيف...');const ids=[];
+  for(const [i,p] of SC.pages.entries()){const [w,h]=pageMm(p);
+    P={id:uid(),name:name+' - صفحة '+(i+1),folderId:f.id,paper:paperFromMm(w,h),landscape:w>h,elements:[],created:Date.now(),updated:Date.now(),printed:0};
+    assets={};assetsDirty=true;imgCache.clear();procCache.clear();
+    const {w:pw,h:ph}=pageWH();const k=Math.min(pw/p.ow,ph/p.oh);
+    try{await addImageFile(new File([p.out],'scan.jpg',{type:'image/jpeg'}),0,{w:p.ow*k,h:p.oh*k});await saveNow(true,true);ids.push(P.id)}catch(e){}}
+  const base=Date.now();for(let i=0;i<ids.length;i++){const rec=await dbGet('projects',ids[i]);if(rec){rec.updated=base-i*1000;await dbPut('projects',rec)}}
+  P=null;SC=null;busy(false);curFolder=f.id;show('home');await loadHome();toast('تم الحفظ في مجلد "'+name+'"')}
+async function docToEditor(){const p=SC.pages[SC.cur];const file=new File([p.out],'scan.jpg',{type:'image/jpeg'});busy(true,'جاري الفتح...');
+  if(SC.target!=='current'||!P){await newProject({n:'A4',w:210,h:297},p.ow>p.oh);P.name=docName();updateHeader()}
+  const {w,h}=pageWH();const k=Math.min(w/p.ow,h/p.oh);try{await addImageFile(file,0,{w:p.ow*k,h:p.oh*k})}catch(e){}
   SC=null;busy(false);show('editor');sel=null;renderPanel();changed(true)}
-$('#scBack').onclick=()=>{if(SC&&SC.step==='filter'){SC.step='corners';renderScanPanel();drawScan();return}const t=SC&&SC.target;SC=null;show(t==='current'&&P?'editor':'home')};
-$('#qPass').onclick=passportFlow;$('#qCol').onclick=()=>collageFlow(false);$('#qScan').onclick=()=>scanFlow('new');
+function drawScan(){if(!SC)return;const st=$('#scStage');const W=st.clientWidth,H=st.clientHeight,dpr=devicePixelRatio||1;
+  scCv.width=Math.round(W*dpr);scCv.height=Math.round(H*dpr);const x=scCv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,W,H);
+  const img=SC.mode==='edit'?SC.edit.src:SC.view;if(!img)return;const m=22;const s=Math.min((W-2*m)/img.width,(H-2*m)/img.height);scView={s,ox:(W-img.width*s)/2,oy:(H-img.height*s)/2};
+  x.drawImage(img,scView.ox,scView.oy,img.width*s,img.height*s);if(SC.mode!=='edit'){x.strokeStyle='#ffffff33';x.strokeRect(scView.ox,scView.oy,img.width*s,img.height*s);return}
+  const p=SC.edit.q.map(q=>({x:scView.ox+q.x*s,y:scView.oy+q.y*s}));
+  x.fillStyle='rgba(45,212,191,.15)';x.strokeStyle='#2dd4bf';x.lineWidth=2.5;x.beginPath();p.forEach((q,i)=>i?x.lineTo(q.x,q.y):x.moveTo(q.x,q.y));x.closePath();x.fill();x.stroke();
+  for(let i=0;i<4;i++){const a=p[i],b=p[(i+1)%4];x.beginPath();x.arc((a.x+b.x)/2,(a.y+b.y)/2,8,0,Math.PI*2);x.fillStyle='#2dd4bf';x.fill()}
+  p.forEach((q,i)=>{x.beginPath();x.arc(q.x,q.y,15,0,Math.PI*2);x.fillStyle=scDrag&&scDrag.c===i?'#f5a524':'rgba(245,165,36,.85)';x.fill();x.lineWidth=2;x.strokeStyle='#fff';x.stroke()});
+  if(scDrag&&scDrag.c!=null){const c=SC.edit.q[scDrag.c],R=58,Z=2.6;const lx=c.x*s+scView.ox<W/2?W-R-12:R+12,ly=R+12;   // عدسة مكبرة
+    x.save();x.beginPath();x.arc(lx,ly,R,0,Math.PI*2);x.clip();x.fillStyle='#000';x.fillRect(lx-R,ly-R,2*R,2*R);
+    x.drawImage(img,c.x-R/(s*Z),c.y-R/(s*Z),2*R/(s*Z),2*R/(s*Z),lx-R,ly-R,2*R,2*R);
+    x.strokeStyle='#2dd4bf';x.lineWidth=1.5;x.beginPath();x.moveTo(lx-14,ly);x.lineTo(lx+14,ly);x.moveTo(lx,ly-14);x.lineTo(lx,ly+14);x.stroke();x.restore();
+    x.beginPath();x.arc(lx,ly,R,0,Math.PI*2);x.strokeStyle='#fff';x.lineWidth=2;x.stroke()}}
+scCv.addEventListener('pointerdown',e=>{if(!SC||SC.mode!=='edit')return;const r=scCv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top;const s=scView.s;
+  const sp=SC.edit.q.map(q=>({x:scView.ox+q.x*s,y:scView.oy+q.y*s}));let best=null,bd=44;
+  sp.forEach((q,i)=>{const d=Math.hypot(q.x-px,q.y-py);if(d<bd){bd=d;best={c:i}}});
+  if(!best)for(let i=0;i<4;i++){const a=sp[i],b=sp[(i+1)%4];const d=Math.hypot((a.x+b.x)/2-px,(a.y+b.y)/2-py);if(d<bd){bd=d;best={e:i,px,py,q0:SC.edit.q.map(q=>({...q}))}}}
+  scDrag=best;if(best){scCv.setPointerCapture(e.pointerId);drawScan()}});
+scCv.addEventListener('pointermove',e=>{if(!scDrag||!SC||!SC.edit)return;const r=scCv.getBoundingClientRect(),s=scView.s,W=SC.edit.src.width,H=SC.edit.src.height;
+  const cl=(v,m)=>Math.min(m,Math.max(0,v));
+  if(scDrag.c!=null)SC.edit.q[scDrag.c]={x:cl((e.clientX-r.left-scView.ox)/s,W),y:cl((e.clientY-r.top-scView.oy)/s,H)};
+  else{const dx=(e.clientX-r.left-scDrag.px)/s,dy=(e.clientY-r.top-scDrag.py)/s;for(const i of [scDrag.e,(scDrag.e+1)%4])SC.edit.q[i]={x:cl(scDrag.q0[i].x+dx,W),y:cl(scDrag.q0[i].y+dy,H)}}
+  drawScan()});
+const scUp=()=>{if(scDrag){scDrag=null;drawScan()}};scCv.addEventListener('pointerup',scUp);scCv.addEventListener('pointercancel',scUp);
+new ResizeObserver(()=>{if(SC&&document.querySelector('#scan.active'))drawScan()}).observe($('#scStage'));
+$('#scBack').onclick=async()=>{if(!SC)return show('home');if(SC.mode==='edit'){SC.mode='view';SC.edit=null;renderReview();return}
+  if(!await confirmBox('الخروج دون حفظ المستند؟ الصفحات الممسوحة ستُفقد.','خروج'))return;const t=SC.target;SC=null;show(t==='current'&&P?'editor':'home')};
+$('#qPass').onclick=passportFlow;$('#qCol').onclick=()=>collageFlow(false);$('#qScan').onclick=()=>openCamera('doc','new');
 
 
 openDB().then(loadHome).then(()=>{if(HAS_ANDROID&&Android.appReady)Android.appReady()}).catch(e=>toast('خطأ في التخزين: '+e));

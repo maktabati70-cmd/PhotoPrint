@@ -1,6 +1,11 @@
 package com.alshami.photoprint
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.pm.PackageManager
+import android.webkit.PermissionRequest
+import androidx.core.content.ContextCompat
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -45,6 +50,16 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var web: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+
+    private var pendingPerm: ((Boolean) -> Unit)? = null
+    private val askCamera =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val p = pendingPerm; pendingPerm = null; p?.invoke(granted)
+        }
+    private fun hasCamera() = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    private fun withCamera(then: (Boolean) -> Unit) {
+        if (hasCamera()) then(true) else { pendingPerm = then; askCamera.launch(Manifest.permission.CAMERA) }
+    }
 
     private var camUri: Uri? = null
     private val takePhoto =
@@ -91,7 +106,7 @@ class MainActivity : ComponentActivity() {
             databaseEnabled = true
             allowFileAccess = false
             allowContentAccess = true
-            mediaPlaybackRequiresUserGesture = true
+            mediaPlaybackRequiresUserGesture = false
         }
 
         web.webViewClient = object : WebViewClient() {
@@ -107,6 +122,15 @@ class MainActivity : ComponentActivity() {
         }
 
         web.webChromeClient = object : WebChromeClient() {
+            // الكاميرا الحية داخل الصفحة (معاينة المسح)
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    if (request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) && hasCamera())
+                        request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                    else request.deny()
+                }
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 callback: ValueCallback<Array<Uri>>?,
@@ -120,7 +144,9 @@ class MainActivity : ComponentActivity() {
                         val f = File(dir, "cam_${System.currentTimeMillis()}.jpg")
                         val u = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", f)
                         camUri = u
-                        takePhoto.launch(u)
+                        withCamera { ok ->
+                            if (ok) takePhoto.launch(u) else { fileCallback?.onReceiveValue(null); fileCallback = null }
+                        }
                     } else pickImages.launch("image/*")
                     true
                 } catch (e: Exception) {
@@ -376,6 +402,33 @@ class MainActivity : ComponentActivity() {
         pm.print(jobName, ImagePrintAdapter(this, bmp, jobName), attrs)
     }
 
+    private fun saveToDownloads(src: File, name: String, mime: String): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val v = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PhotoPrint")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: throw Exception("تعذر إنشاء الملف")
+            contentResolver.openOutputStream(uri)?.use { o -> src.inputStream().use { it.copyTo(o) } }
+            "تم الحفظ في التنزيلات: Download/PhotoPrint/$name"
+        } else {
+            val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "PhotoPrint").apply { mkdirs() }
+            val f = File(dir, name); src.copyTo(f, true)
+            "تم الحفظ: ${f.absolutePath}"
+        }
+    }
+
+    private fun share(files: List<File>, mime: String, title: String) {
+        val uris = ArrayList(files.map { FileProvider.getUriForFile(this, "$packageName.files", it) })
+        val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        i.type = mime
+        i.clipData = ClipData.newRawUri(title, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runOnUiThread { startActivity(Intent.createChooser(i, "مشاركة").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+    }
+
     private fun saveToGallery(bytes: ByteArray, name: String): Boolean {
         val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60) + "_" + System.currentTimeMillis() + ".jpg"
         return try {
@@ -430,6 +483,62 @@ class MainActivity : ComponentActivity() {
                     b.recycle(); src.recycle()
                 } catch (e: Exception) { res.put("ok", false).put("msg", "تعذر تحليل الصورة") }
                 sendJs(res.put("type", "face"))
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun ensureCamera() {
+            runOnUiThread { withCamera { ok -> sendJs(JSONObject().put("type", "camperm").put("ok", ok)) } }
+        }
+
+        // ---------- تصدير المستند الممسوح ----------
+        @JavascriptInterface
+        fun docBegin(): String {
+            val id = "pdf" + System.currentTimeMillis()
+            File(sharedDir, id).mkdirs()
+            return id
+        }
+
+        @JavascriptInterface
+        fun docAddPage(id: String, dataUrl: String, wMm: Double, hMm: Double): Boolean = try {
+            val dir = File(sharedDir, id)
+            val n = dir.listFiles { f -> f.name.endsWith(".jpg") }?.size ?: 0
+            File(dir, String.format(java.util.Locale.US, "p%03d_%.1f_%.1f.jpg", n, wMm, hMm)).writeBytes(decodeDataUrl(dataUrl))
+            true
+        } catch (e: Exception) { false }
+
+        @JavascriptInterface
+        fun docFinish(id: String, name: String, action: String) {
+            Thread {
+                val res = JSONObject().put("type", "doc")
+                try {
+                    val dir = File(sharedDir, id)
+                    val imgs = dir.listFiles { f -> f.name.endsWith(".jpg") }?.sortedBy { it.name } ?: emptyList()
+                    if (imgs.isEmpty()) throw Exception("لا توجد صفحات")
+                    val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60).ifBlank { "مستند" }
+                    when (action) {
+                        "pdf-save", "pdf-share", "pdf-print" -> {
+                            val pages = imgs.map { f ->
+                                val p = f.nameWithoutExtension.split("_")
+                                JpegPdf.Page(f, p.getOrNull(1)?.toDoubleOrNull() ?: 210.0, p.getOrNull(2)?.toDoubleOrNull() ?: 297.0)
+                            }
+                            val pdf = File(sharedDir, "$id.pdf"); JpegPdf.write(pdf, pages)
+                            when (action) {
+                                "pdf-save" -> res.put("msg", saveToDownloads(pdf, "$safe.pdf", "application/pdf"))
+                                "pdf-share" -> { share(listOf(pdf), "application/pdf", "$safe.pdf"); res.put("msg", "") }
+                                else -> res.put("pdf", JSONObject().put("ok", true).put("id", id).put("name", "$safe.pdf")
+                                    .put("count", pages.size).put("w", pages[0].wMm).put("h", pages[0].hMm))
+                            }
+                        }
+                        "img-save" -> {
+                            imgs.forEachIndexed { i, f -> saveToGallery(f.readBytes(), if (imgs.size > 1) "${safe}_${i + 1}" else safe) }
+                            res.put("msg", "تم حفظ ${imgs.size} صورة في المعرض: Pictures/PhotoPrint")
+                        }
+                        "img-share" -> { share(imgs, "image/jpeg", safe); res.put("msg", "") }
+                    }
+                    res.put("ok", true)
+                } catch (e: Exception) { res.put("ok", false).put("msg", "تعذر التصدير: " + (e.message ?: "")) }
+                sendJs(res)
             }.start()
         }
 

@@ -27,6 +27,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.print.PrintDocumentInfo
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
@@ -574,18 +575,24 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (!f.exists()) { Toast.makeText(this@MainActivity, "الملف لم يعد موجوداً، افتحه من جديد", Toast.LENGTH_SHORT).show(); return@runOnUiThread }
                 val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
-                pm.print(name.ifBlank { "PDF" }, PdfFileAdapter(f, name), null)
+                val count = try {
+                    ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { PdfRenderer(it).use { r -> r.pageCount } }
+                } catch (e: Exception) { PrintDocumentInfo.PAGE_COUNT_UNKNOWN }
+                val attrs = PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                    .setColorMode(PrintAttributes.COLOR_MODE_COLOR).build()
+                pm.print(name.ifBlank { "PDF" }, PdfFileAdapter(f, name, count), attrs)
             }
         }
 
         @JavascriptInterface
-        fun directPrintPdf(uri: String, id: String, wMm: Double, hMm: Double, source: String,
-                           copies: Int, name: String, formatsJson: String, scalingJson: String) {
+        fun directPrintPdf(uri: String, id: String, source: String, copies: Int, name: String, printerJson: String, method: String) {
             Thread {
                 val res = try {
-                    val f = JSONArray(formatsJson); val sc = JSONArray(scalingJson)
-                    DirectPrinter.printPdf(uri, pdfFile(id).readBytes(), wMm, hMm, source, copies, name,
-                        List(f.length()) { f.getString(it) }, List(sc.length()) { sc.getString(it) })
+                    val f = pdfFile(id)
+                    if (!f.exists()) throw Exception("الملف لم يعد موجوداً، افتحه من جديد")
+                    DirectPrinter.printPdf(uri, f, source, copies, name, JSONObject(printerJson), method, cacheDir)
+                } catch (e: OutOfMemoryError) {
+                    JSONObject().put("ok", false).put("msg", "الذاكرة لا تكفي، جرّب الطباعة عبر النظام")
                 } catch (e: Exception) {
                     JSONObject().put("ok", false).put("msg", "فشل الإرسال: " + (e.message ?: ""))
                 }

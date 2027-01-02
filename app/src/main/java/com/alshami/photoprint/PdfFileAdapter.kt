@@ -12,7 +12,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /** يمرر ملف PDF كما هو إلى نافذة الطباعة في أندرويد */
-class PdfFileAdapter(private val file: File, private val name: String) : PrintDocumentAdapter() {
+class PdfFileAdapter(private val file: File, private val name: String, private val pages: Int = PrintDocumentInfo.PAGE_COUNT_UNKNOWN) : PrintDocumentAdapter() {
 
     override fun onLayout(
         oldAttributes: PrintAttributes?,
@@ -26,7 +26,7 @@ class PdfFileAdapter(private val file: File, private val name: String) : PrintDo
         }
         val info = PrintDocumentInfo.Builder(if (name.endsWith(".pdf", true)) name else "$name.pdf")
             .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
-            .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+            .setPageCount(pages)
             .build()
         callback.onLayoutFinished(info, true)
     }

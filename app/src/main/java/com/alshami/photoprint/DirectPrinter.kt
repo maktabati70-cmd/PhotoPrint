@@ -117,15 +117,15 @@ object DirectPrinter {
     private fun httpUrl(ippUri: String): String =
         ippUri.replaceFirst("ipp://", "http://").replaceFirst("ipps://", "https://")
 
-    private fun post(ippUri: String, body: ByteArray, readTimeout: Int = 30000): ByteArray {
+    private fun post(ippUri: String, body: ByteArray, readTimeout: Int = 30000, docFile: java.io.File? = null): ByteArray {
         val c = URL(httpUrl(ippUri)).openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.doOutput = true
         c.connectTimeout = 8000
         c.readTimeout = readTimeout
         c.setRequestProperty("Content-Type", "application/ipp")
-        c.setFixedLengthStreamingMode(body.size)
-        c.outputStream.use { it.write(body) }
+        c.setFixedLengthStreamingMode(body.size.toLong() + (docFile?.length() ?: 0L))
+        c.outputStream.use { o -> o.write(body); docFile?.inputStream()?.use { it.copyTo(o, 1 shl 16) } }
         val code = c.responseCode
         if (code != 200) throw Exception("HTTP $code")
         return c.inputStream.use { it.readBytes() }
@@ -171,7 +171,7 @@ object DirectPrinter {
         val w = opHeader(0x000B, uri)
         val req = listOf("printer-make-and-model", "printer-name", "document-format-supported",
             "media-source-supported", "print-scaling-supported", "printer-state", "printer-state-reasons",
-            "media-ready", "pwg-raster-document-resolution-supported", "pwg-raster-document-type-supported")
+            "media-ready", "pwg-raster-document-resolution-supported", "pwg-raster-document-type-supported", "media-type-supported")
         w.str(KEYWORD, "requested-attributes", req[0])
         for (a in req.drop(1)) w.str(KEYWORD, "", a)
         w.b(T_END)
@@ -188,6 +188,7 @@ object DirectPrinter {
             put("state", r.ints("printer-state").firstOrNull() ?: 0)
             put("res", JSONArray(r.dpis("pwg-raster-document-resolution-supported")))
             put("types", JSONArray(r.strings("pwg-raster-document-type-supported")))
+            put("mtypes", JSONArray(r.strings("media-type-supported")))
         }
     }
 
@@ -214,43 +215,121 @@ object DirectPrinter {
             }
         }
         val noScale = if (scaling.isEmpty() || scaling.contains("none")) "none" else null
+        val mtype = if (list("mtypes").contains("stationery")) "stationery" else null
         val r = when (m) {
             "pwg" -> {
                 // الدقة: 300 إن وُجدت، وإلا أقرب دقة مدعومة
                 val dpi = when { res.isEmpty() || res.contains(300) -> 300; else -> res.minByOrNull { kotlin.math.abs(it - 300) }!! }
                 val gray = types.isNotEmpty() && types.none { it.startsWith("srgb") }
                 val doc = PwgRaster.encode(bytes, pw, ph, dpi, gray)
-                sendDoc(uri, doc, "image/pwg-raster", pw, ph, source, copies, jobName, noScale).put("method", "PWG ${dpi}dpi")
+                sendDoc(uri, doc, "image/pwg-raster", pw, ph, source, copies, jobName, noScale, mtype).put("method", "PWG ${dpi}dpi")
             }
-            "pdf" -> sendDoc(uri, toPdf(bytes, pw, ph), "application/pdf", pw, ph, source, copies, jobName, noScale).put("method", "PDF")
+            "pdf" -> sendDoc(uri, toPdf(bytes, pw, ph), "application/pdf", pw, ph, source, copies, jobName, noScale, mtype).put("method", "PDF")
             else -> {
                 val sc = when { scaling.contains("fill") -> "fill"; scaling.isEmpty() || scaling.contains("auto") -> "auto"; else -> null }
-                sendDoc(uri, setJpegDpi(bytes, pw), "image/jpeg", pw, ph, source, copies, jobName, sc).put("method", "JPEG")
+                sendDoc(uri, setJpegDpi(bytes, pw), "image/jpeg", pw, ph, source, copies, jobName, sc, mtype).put("method", "JPEG")
             }
         }
         return r
     }
 
-    /** طباعة ملف PDF كامل كما هو */
+    /** طباعة ملف PDF كامل: كما هو إن قبلته الطابعة، وإلا تُحوّل صفحاته إلى PWG في مهمة واحدة */
     fun printPdf(
-        uri: String, pdf: ByteArray, wMm: Double, hMm: Double, source: String,
-        copies: Int, jobName: String, formats: List<String>, scaling: List<String>
+        uri: String, pdf: java.io.File, source: String, copies: Int, jobName: String,
+        info: JSONObject, method: String, tmpDir: java.io.File
     ): JSONObject {
-        if (formats.isNotEmpty() && !formats.contains("application/pdf"))
-            throw Exception("الطابعة لا تقبل ملفات PDF مباشرة، استخدم الطباعة عبر النظام")
-        val scaleMode = when {
-            scaling.isEmpty() || scaling.contains("auto") -> "auto"
-            scaling.contains("fit") -> "fit"
-            else -> null
+        fun list(k: String): List<String> { val a = info.optJSONArray(k) ?: return emptyList(); return List(a.length()) { a.optString(it) } }
+        val formats = list("formats"); val scaling = list("scaling"); val types = list("types")
+        val resA = info.optJSONArray("res"); val res = if (resA == null) emptyList<Int>() else List(resA.length()) { resA.optInt(it) }
+        val mtype = if (list("mtypes").contains("stationery")) "stationery" else null
+        val canPdf = formats.isEmpty() || formats.contains("application/pdf")
+        val canPwg = formats.contains("image/pwg-raster")
+        val m = when {
+            method == "pdf" && canPdf -> "pdf"
+            method == "jpeg" && formats.contains("image/jpeg") -> "jpeg"
+            canPwg -> "pwg"
+            canPdf -> "pdf"
+            formats.contains("image/jpeg") -> "jpeg"
+            else -> throw Exception("الطابعة لا تقبل PDF ولا PWG ولا JPEG، استخدم الطباعة عبر النظام")
         }
-        return sendDoc(uri, pdf, "application/pdf", minOf(wMm, hMm), maxOf(wMm, hMm), source, copies, jobName, scaleMode)
+        val pfd = android.os.ParcelFileDescriptor.open(pdf, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        val r = android.graphics.pdf.PdfRenderer(pfd)
+        try {
+            val n = r.pageCount
+            if (n == 0) throw Exception("الملف فارغ")
+            val first = r.openPage(0); val (mw, mh) = cassetteMedia(first.width * 25.4 / 72, first.height * 25.4 / 72); first.close()
+            return when (m) {
+                "pdf" -> {
+                    val sc = when { scaling.isEmpty() || scaling.contains("fit") -> "fit"; scaling.contains("auto") -> "auto"; else -> null }
+                    sendDoc(uri, null, "application/pdf", mw, mh, source, copies, jobName, sc, mtype, pdf).put("method", "PDF")
+                }
+                "pwg" -> {
+                    val dpi = when { res.isEmpty() || res.contains(300) -> 300; else -> res.minByOrNull { kotlin.math.abs(it - 300) }!! }
+                    val gray = types.isNotEmpty() && types.none { it.startsWith("srgb") }
+                    val tmp = java.io.File(tmpDir, "job_${System.currentTimeMillis()}.pwg")
+                    try {
+                        java.io.BufferedOutputStream(java.io.FileOutputStream(tmp), 1 shl 16).use { out ->
+                            out.write("RaS2".toByteArray())
+                            for (i in 0 until n) {
+                                val bmp = renderPage(r, i, mw, mh, dpi)
+                                PwgRaster.writePage(out, bmp, mw, mh, dpi, gray, n)
+                                bmp.recycle()
+                            }
+                        }
+                        val noScale = if (scaling.isEmpty() || scaling.contains("none")) "none" else null
+                        sendDoc(uri, null, "image/pwg-raster", mw, mh, source, copies, jobName, noScale, mtype, tmp).put("method", "PWG ${dpi}dpi • $n صفحة")
+                    } finally { tmp.delete() }
+                }
+                else -> {   // صفحة صفحة كصور
+                    var last = JSONObject()
+                    val sc = when { scaling.contains("fill") -> "fill"; scaling.isEmpty() || scaling.contains("auto") -> "auto"; else -> null }
+                    for (i in 0 until n) {
+                        val bmp = renderPage(r, i, mw, mh, 200)
+                        val o = java.io.ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 92, o); bmp.recycle()
+                        last = sendDoc(uri, setJpegDpi(o.toByteArray(), mw), "image/jpeg", mw, mh, source, copies, "$jobName ${i + 1}", sc, mtype)
+                        if (!last.optBoolean("ok")) return last
+                    }
+                    last.put("method", "JPEG • $n صفحة")
+                }
+            }
+        } finally { r.close(); try { pfd.close() } catch (_: Exception) {} }
     }
 
+    /** الدرج الأساسي يقبل A4 وLetter وA5 وB5 فقط، وغيرها يُطبع على A4 */
+    private fun cassetteMedia(wMm: Double, hMm: Double): Pair<Double, Double> {
+        val s = minOf(wMm, hMm); val l = maxOf(wMm, hMm)
+        for ((a, b) in listOf(210.0 to 297.0, 215.9 to 279.4, 148.0 to 210.0, 176.0 to 250.0))
+            if (kotlin.math.abs(s - a) < 3 && kotlin.math.abs(l - b) < 3) return a to b
+        return 210.0 to 297.0
+    }
+
+    /** يرسم صفحة PDF على ورقة عمودية بالمقاس المطلوب (تُدار الصفحات الأفقية وتُوسّط) */
+    private fun renderPage(r: android.graphics.pdf.PdfRenderer, i: Int, mw: Double, mh: Double, dpi: Int): Bitmap {
+        val W = (mw / 25.4 * dpi).roundToInt(); val H = (mh / 25.4 * dpi).roundToInt()
+        val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(android.graphics.Color.WHITE)
+        val p = r.openPage(i)
+        val pw = p.width.toFloat(); val ph = p.height.toFloat()
+        val mx = Matrix()
+        if (pw > ph) {
+            val s = minOf(W / ph, H / pw)
+            mx.postScale(s, s); mx.postRotate(90f)
+            mx.postTranslate(ph * s + (W - ph * s) / 2f, (H - pw * s) / 2f)
+        } else {
+            val s = minOf(W / pw, H / ph)
+            mx.postScale(s, s); mx.postTranslate((W - pw * s) / 2f, (H - ph * s) / 2f)
+        }
+        p.render(bmp, null, mx, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+        p.close()
+        return bmp
+    }
+
+    /** إرسال المهمة: نوع ورق عادي + الدرج الأساسي، مع تراجع تدريجي إن رفضت الطابعة بعض الخصائص */
     private fun sendDoc(
-        uri: String, doc: ByteArray, fmt: String, pw: Double, ph: Double, source: String,
-        copies: Int, jobName: String, scaleMode: String?
+        uri: String, doc: ByteArray?, fmt: String, pw: Double, ph: Double, source: String,
+        copies: Int, jobName: String, scaleMode: String?, mtype: String? = null, docFile: java.io.File? = null
     ): JSONObject {
-        fun build(withMediaCol: Boolean): ByteArray {
+        fun build(level: Int): ByteArray {
             val w = opHeader(0x0002, uri)
             w.str(NAME, "job-name", jobName.ifBlank { "PhotoPrint" }.take(60))
             w.str(MIME, "document-format", fmt)
@@ -258,26 +337,27 @@ object DirectPrinter {
             w.int(INT, "copies", copies.coerceIn(1, 99))
             w.str(KEYWORD, "print-color-mode", "color")
             if (scaleMode != null) w.str(KEYWORD, "print-scaling", scaleMode)
-            if (withMediaCol) {
+            if (level < 2) {
                 w.attr(BEG, "media-col", ByteArray(0))
                 w.str(MEMBER, "", "media-size"); w.attr(BEG, "", ByteArray(0))
                 w.str(MEMBER, "", "x-dimension"); w.int(INT, "", (pw * 100).roundToInt())
                 w.str(MEMBER, "", "y-dimension"); w.int(INT, "", (ph * 100).roundToInt())
                 w.attr(ENDC, "", ByteArray(0))
                 if (source.isNotBlank()) { w.str(MEMBER, "", "media-source"); w.str(KEYWORD, "", source) }
+                if (level == 0 && mtype != null) { w.str(MEMBER, "", "media-type"); w.str(KEYWORD, "", mtype) }
                 w.attr(ENDC, "", ByteArray(0))
             } else {
                 w.str(KEYWORD, "media", mediaName(pw, ph))
             }
             w.b(T_END)
-            w.o.write(doc)
+            if (doc != null) w.o.write(doc)
             return w.o.toByteArray()
         }
-
-        var r = parse(post(uri, build(true), 180000))
-        if (r.status == 0x040B || r.status == 0x0400) {
-            // بعض الطابعات ترفض media-col: نعيد المحاولة باسم المقاس فقط
-            r = parse(post(uri, build(false), 180000))
+        var level = if (mtype != null) 0 else 1
+        var r = parse(post(uri, build(level), 300000, docFile))
+        while ((r.status == 0x040B || r.status == 0x0400) && level < 2) {
+            level++
+            r = parse(post(uri, build(level), 300000, docFile))
         }
         val ok = r.status < 0x0400
         return JSONObject().apply {
